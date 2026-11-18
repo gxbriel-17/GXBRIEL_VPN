@@ -1,0 +1,57 @@
+## Build and compilation outputs
+bin/
+obj/
+local-build/
+release/
+TestResults/
+[Bb]uild/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.opensdf
+*.sdf
+*.sublime-workspace
+*.ipch
+
+## Visual Studio & JetBrains & VS Code
+.vs/
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.serena/
+
+## Local Databases, Secrets, State & Caches
+data/
+*.db
+*.db-shm
+*.db-wal
+
+## Third-party reference materials & local downloaded tools
+source and reference/
+runtime/
+artifacts/
+
+## Logs & Temp files
+*.log
+logs/
+
+## Scratch / Local investigation files
+scratch_*.*
+*.tmp
+out.log
+power.txt
+smoke-dir.txt
+trace.log
+tz.txt
+extract_*.py
+
+## OS Generated
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store

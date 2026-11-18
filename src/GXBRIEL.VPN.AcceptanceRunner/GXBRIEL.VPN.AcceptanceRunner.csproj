@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>GXBRIEL.VPN.AcceptanceRunner</RootNamespace>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GXBRIEL.VPN.Domain\GXBRIEL.VPN.Domain.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.Application\GXBRIEL.VPN.Application.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.Infrastructure\GXBRIEL.VPN.Infrastructure.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.CoreAdapters\GXBRIEL.VPN.CoreAdapters.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.Windows\GXBRIEL.VPN.Windows.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.App\GXBRIEL.VPN.App.csproj" />
+  </ItemGroup>
+
+</Project>

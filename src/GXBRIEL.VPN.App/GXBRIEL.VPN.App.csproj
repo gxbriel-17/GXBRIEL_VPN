@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\GXBRIEL.VPN.Domain\GXBRIEL.VPN.Domain.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.Application\GXBRIEL.VPN.Application.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.Infrastructure\GXBRIEL.VPN.Infrastructure.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.CoreAdapters\GXBRIEL.VPN.CoreAdapters.csproj" />
+    <ProjectReference Include="..\GXBRIEL.VPN.Windows\GXBRIEL.VPN.Windows.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.12" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\Flags\*.png" />
+    <EmbeddedResource Include="Resources\default_nodes.txt" />
+    <None Update="GXBRIEL_VPN.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <AssemblyName>GXBRIEL_VPN</AssemblyName>
+    <RootNamespace>GXBRIEL.VPN.App</RootNamespace>
+    <ApplicationIcon>GXBRIEL_VPN.ico</ApplicationIcon>
+    <Version>0.17.0-beta.1</Version>
+    <AssemblyVersion>0.17.0.0</AssemblyVersion>
+    <FileVersion>0.17.0.0</FileVersion>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+
+</Project>
