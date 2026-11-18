@@ -311,6 +311,50 @@ public partial class App : System.Windows.Application
         };
         menu.Items.Add(bestServerItem);
 
+        var countryMenu = new ToolStripMenuItem("🌍 Страна подключения");
+        countryMenu.DropDownOpening += (_, _) =>
+        {
+            countryMenu.DropDownItems.Clear();
+            if (mainWindow.DataContext is MainViewModel vm)
+            {
+                var allItem = new ToolStripMenuItem("🌐 Все страны (Автовыбор)", null, (_, _) =>
+                {
+                    vm.SelectedCountryCode = "";
+                    if (!vm.IsConnected) vm.ToggleConnectionCommand.Execute(null);
+                })
+                {
+                    Checked = string.IsNullOrEmpty(vm.SelectedCountryCode)
+                };
+                countryMenu.DropDownItems.Add(allItem);
+                countryMenu.DropDownItems.Add(new ToolStripSeparator());
+
+                var choices = vm.CountryChoices.Where(c => !string.IsNullOrEmpty(c.Code)).ToList();
+                if (choices.Count == 0)
+                {
+                    var emptyItem = new ToolStripMenuItem("Нет доступных стран") { Enabled = false };
+                    countryMenu.DropDownItems.Add(emptyItem);
+                }
+                else
+                {
+                    foreach (var choice in choices)
+                    {
+                        var flag = string.IsNullOrWhiteSpace(choice.FlagEmoji) ? "📍" : choice.FlagEmoji;
+                        var title = $"{flag} {choice.Name} ({choice.Count})";
+                        var item = new ToolStripMenuItem(title, null, (_, _) =>
+                        {
+                            vm.SelectedCountryCode = choice.Code;
+                            if (!vm.IsConnected) vm.ToggleConnectionCommand.Execute(null);
+                        })
+                        {
+                            Checked = string.Equals(vm.SelectedCountryCode, choice.Code, StringComparison.OrdinalIgnoreCase)
+                        };
+                        countryMenu.DropDownItems.Add(item);
+                    }
+                }
+            }
+        };
+        menu.Items.Add(countryMenu);
+
         menu.Items.Add(new ToolStripSeparator());
 
         var routingMenu = new ToolStripMenuItem("Маршрутизация");
