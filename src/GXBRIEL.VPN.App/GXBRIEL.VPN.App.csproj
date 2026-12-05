@@ -21,6 +21,21 @@
     </None>
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('..\..\runtime\cores')">
+    <Content Include="..\..\runtime\cores\xray\**\*">
+      <Link>runtime\cores\xray\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\runtime\cores\sing-box\**\*">
+      <Link>runtime\cores\sing-box\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\runtime\cores\tor\**\*">
+      <Link>runtime\cores\tor\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net9.0-windows</TargetFramework>
