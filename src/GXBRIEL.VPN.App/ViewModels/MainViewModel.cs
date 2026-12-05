@@ -10250,7 +10250,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 new Subscription { Name = "Igareck · BLACK VLESS · Mobile 150", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Export/v2rayN_PC/BLACK_VLESS_RUS_mobile_v2rayN.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto },
                 new Subscription { Name = "Igareck · BLACK SS · Все серверы", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_SS%2BAll_RUS.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto },
                 new Subscription { Name = "Igareck · BLACK VLESS · Все серверы", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto },
-                new Subscription { Name = "Igareck · WHITE LISTS · Mobile 150", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto }
+                new Subscription { Name = "Igareck · WHITE LISTS · Mobile 150", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto },
+                new Subscription { Name = "Eternity · Default", Url = "https://raw.githubusercontent.com/VpnforWindowsSub/configs/refs/heads/master/Eternity", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto }
             };
             if (existingSubs != null && existingSubs.Count > 0)
             {
