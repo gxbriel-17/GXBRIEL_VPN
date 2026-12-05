@@ -4030,11 +4030,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
+                // Grouping thousands of WPF rows can force a costly view rebuild and make the
+                // first Servers navigation appear hung. Keep grouping for focused/smaller lists.
+                bool shouldGroup = IsGroupingByCountry && FilteredNodes.Count <= 500;
                 bool alreadyGrouped = defaultView.GroupDescriptions.Count == 1
                     && defaultView.GroupDescriptions[0] is PropertyGroupDescription pgd
                     && pgd.PropertyName == "CountryGroupHeader";
                 bool alreadyUngrouped = defaultView.GroupDescriptions.Count == 0;
-                if ((IsGroupingByCountry && alreadyGrouped) || (!IsGroupingByCountry && alreadyUngrouped))
+                if ((shouldGroup && alreadyGrouped) || (!shouldGroup && alreadyUngrouped))
                 {
                     return;
                 }
@@ -4042,7 +4045,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 using (defaultView.DeferRefresh())
                 {
                     defaultView.GroupDescriptions.Clear();
-                    if (IsGroupingByCountry)
+                    if (shouldGroup)
                     {
                         defaultView.GroupDescriptions.Add(new PropertyGroupDescription("CountryGroupHeader"));
                     }

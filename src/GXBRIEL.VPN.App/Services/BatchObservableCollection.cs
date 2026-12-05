@@ -11,8 +11,6 @@ namespace GXBRIEL.VPN.App.Services;
 /// </summary>
 public sealed class BatchObservableCollection<T> : ObservableCollection<T>
 {
-    private bool _suppressNotification;
-
     public BatchObservableCollection()
     {
     }
@@ -25,30 +23,17 @@ public sealed class BatchObservableCollection<T> : ObservableCollection<T>
     {
         ArgumentNullException.ThrowIfNull(items);
 
-        _suppressNotification = true;
-        try
+        // Mutate the backing collection directly. ClearItems/Add still raise Count and Item[]
+        // property notifications for every element even when CollectionChanged is suppressed;
+        // with several thousand nodes that floods the WPF Dispatcher and freezes navigation.
+        Items.Clear();
+        foreach (var item in items)
         {
-            ClearItems();
-            foreach (var item in items)
-            {
-                Add(item);
-            }
-        }
-        finally
-        {
-            _suppressNotification = false;
+            Items.Add(item);
         }
 
         OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
         OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
         OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
-    }
-
-    protected override void OnCollectionChanged(NotifyCollectionChangedEventArgs e)
-    {
-        if (!_suppressNotification)
-        {
-            base.OnCollectionChanged(e);
-        }
     }
 }
