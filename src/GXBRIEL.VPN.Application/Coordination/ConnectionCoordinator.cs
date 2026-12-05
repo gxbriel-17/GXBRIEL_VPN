@@ -49,6 +49,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
     private DateTime _lastSwitchTimestamp = DateTime.MinValue;
     private int _consecutiveMonitorFailures;
+    private int _consecutiveSlowSamples;
     private readonly ConcurrentDictionary<string, DateTime> _nodeCooldowns = new(StringComparer.Ordinal);
     private bool _disposed;
     private readonly SemaphoreSlim _monitorResultGate = new(1, 1);
@@ -69,6 +70,20 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     public event Action<NodeHealth>? ActiveNodeHealthChanged;
     public void SetCountryFilter(string? country) => _autoOptions.RequiredCountryCode = country;
     public void SetAutoFailoverEnabled(bool enabled) => _failoverOptions.EnableAutoFailover = enabled;
+
+    public void ConfigureAutomationPolicy(AutomationPolicy policy, bool excludeDeadFromAuto = true)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        _autoOptions.Policy = policy;
+        _autoOptions.AllowUnknownFallback = !excludeDeadFromAuto || policy.AllowUnknownFallback;
+        _autoOptions.MinimumCandidateConfidence = (int)Math.Round(policy.MinConfidenceRequirement);
+
+        _failoverOptions.FailureConfirmationThreshold = Math.Max(1, policy.MaxConsecutiveFailuresBeforeFailover);
+        _failoverOptions.MinimumRelativeImprovement = Math.Clamp(policy.FailoverScoreHysteresisPercent / 100.0, 0.05, 1.0);
+        _failoverOptions.MinimumAbsoluteImprovementMs = Math.Max(10, policy.FailoverLatencyReductionMs);
+        _failoverOptions.PerformanceSwitchHoldDown = TimeSpan.FromSeconds(Math.Max(15, policy.FailoverHoldDownSeconds));
+        _failoverOptions.MinimumCandidateConfidence = (int)Math.Round(policy.MinConfidenceRequirement);
+    }
 
     public void SetConnectionModeController(IConnectionModeController modeController)
     {
@@ -353,9 +368,21 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
                 return null;
 
             var entry = ranking.FirstOrDefault(c => c.NodeId == desired.LastKnownWorkingNodeId);
-            return entry?.Eligibility is CandidateEligibility.Eligible or CandidateEligibility.EligibleUnknownFallback
-                ? nodes.FirstOrDefault(n => n.Id == desired.LastKnownWorkingNodeId)
-                : null;
+            if (entry?.Eligibility != CandidateEligibility.Eligible)
+            {
+                return null;
+            }
+
+            var topScore = ranking.Where(c => c.Eligibility == CandidateEligibility.Eligible)
+                .Select(c => c.WeightedRankScore)
+                .DefaultIfEmpty(0.0)
+                .Max();
+            if (topScore > 0.0 && entry.WeightedRankScore < topScore * 0.85)
+            {
+                return null;
+            }
+
+            return nodes.FirstOrDefault(n => n.Id == desired.LastKnownWorkingNodeId);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
@@ -451,7 +478,26 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             await MarkNodeDeadAsync(failedNodeId, reason);
         }
 
-        var selection = _nodeSelector.SelectBestNode(allNodes, allHealth, allSubs, _autoOptions, _modeController.Mode, _nodeCooldowns);
+        var failoverOptions = new AutoSelectionOptions
+        {
+            RequiredCountryCode = _autoOptions.RequiredCountryCode,
+            Policy = _autoOptions.Policy,
+            AllowUnknownFallback = _autoOptions.AllowUnknownFallback,
+            MinimumCandidateConfidence = _autoOptions.MinimumCandidateConfidence,
+            PreferredCountries = _autoOptions.PreferredCountries,
+            ExcludedCountries = _autoOptions.ExcludedCountries,
+            FavoriteNodeIds = _autoOptions.FavoriteNodeIds,
+            ExcludedNodeIds = _autoOptions.ExcludedNodeIds,
+            PreferredProtocols = _autoOptions.PreferredProtocols,
+            PreferredSubscriptionId = _autoOptions.PreferredSubscriptionId,
+            FastCandidateBatchSize = _autoOptions.FastCandidateBatchSize
+        };
+
+        var selection = _nodeSelector.SelectBestNode(allNodes, allHealth, allSubs, failoverOptions, _modeController.Mode, _nodeCooldowns);
+        if (!selection.IsSuccess || selection.SelectedNode == null)
+        {
+            selection = await _nodeSelector.SelectAndVerifyCandidateAsync(allNodes, allHealth, allSubs, failoverOptions, _healthEngine, _modeController.Mode, ct);
+        }
         if (!selection.IsSuccess || selection.SelectedNode == null)
         {
             _connectionMonitor.StopMonitoring();
@@ -461,9 +507,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             }
             try { await _modeController.RestoreRoutingAsync(ct); } catch { }
             StopActiveCore();
+            var countryContext = !string.IsNullOrWhiteSpace(_autoOptions.RequiredCountryCode)
+                ? $"Страна {_autoOptions.RequiredCountryCode}: "
+                : string.Empty;
             var errorMsg = _killSwitchEnabled
-                ? $"{selection.Reason} Трафик заблокирован (Kill Switch) во избежание утечек. Нажмите 'Отключить' для снятия блокировки."
-                : selection.Reason;
+                ? $"{countryContext}{selection.Reason} Трафик заблокирован (Kill Switch) во избежание утечек. Нажмите 'Отключить' для снятия блокировки."
+                : $"{countryContext}{selection.Reason}";
             TransitionState(ConnectionState.Error, errorMsg);
             await RecordEventAsync(ActiveConnectionEventType.FailoverRolledBack, "No suitable failover node found.");
             return false;
@@ -486,9 +535,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             }
             try { await _modeController.RestoreRoutingAsync(ct); } catch { }
             StopActiveCore();
+            var countryContext = !string.IsNullOrWhiteSpace(_autoOptions.RequiredCountryCode)
+                ? $"Страна {_autoOptions.RequiredCountryCode}: "
+                : string.Empty;
             var errorMsg = _killSwitchEnabled
-                ? "Все резервные серверы не ответили при переключении. Трафик заблокирован (Kill Switch) для защиты от утечек. Нажмите 'Отключить' для снятия блокировки."
-                : "Все резервные серверы не ответили при переключении.";
+                ? $"{countryContext}Все резервные серверы не ответили при переключении. Трафик заблокирован (Kill Switch) для защиты от утечек. Нажмите 'Отключить' для снятия блокировки."
+                : $"{countryContext}Все резервные серверы не ответили при переключении.";
             TransitionState(ConnectionState.Error, errorMsg);
             await RecordEventAsync(ActiveConnectionEventType.FailoverRolledBack, "All failover candidates failed.");
         }
@@ -510,7 +562,8 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         string? activeCoreId;
         lock (_stateLock)
         {
-            if (_status.State != ConnectionState.Connected || _status.ActiveNode == null)
+            if ((_status.State != ConnectionState.Connected && _status.State != ConnectionState.Degraded)
+                || _status.ActiveNode == null)
                 return;
             activeNode = _status.ActiveNode;
             activeCoreId = _status.ActiveCoreId;
@@ -519,7 +572,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         if (activeNode != null)
         {
             _logger?.LogInformation("Reconfiguring active connection {NodeName} with new routing profile {ProfileId}", activeNode.DisplayName, profileId);
-            if (!await TryConnectCandidatesSequenceAsync([activeNode], activeCoreId, isFailover: false, verifyCandidate: true, ct))
+            if (!await TryConnectCandidatesSequenceAsync([activeNode], activeCoreId, isFailover: false, verifyCandidate: false, ct))
                 throw new InvalidOperationException("Профиль сохранён, но переподключение с новыми правилами не удалось. Проверьте состояние VPN.");
         }
     }
@@ -542,14 +595,16 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         {
             ct.ThrowIfCancellationRequested();
             var candidate = candidates[i];
-            if (IsAutoMode && !NodeCountry.Matches(candidate, _autoOptions.RequiredCountryCode)) continue;
+            if (isFailover && !string.IsNullOrWhiteSpace(_autoOptions.RequiredCountryCode) &&
+                !NodeCountry.Matches(candidate, _autoOptions.RequiredCountryCode)) continue;
 
             TransitionState(ConnectionState.Connecting, $"Подготовка {candidate.DisplayName} ({i + 1}/{attemptLimit})...");
 
             var (ok, newProc, newJob, newDir, httpPort, socksPort, coreId, error) =
                 await PrepareAndVerifyCandidateCoreAsync(candidate, preferredCoreId, verifyCandidate, ct);
 
-            if (ok && newProc != null && IsAutoMode && !NodeCountry.Matches(candidate, _autoOptions.RequiredCountryCode))
+            if (ok && newProc != null && isFailover && !string.IsNullOrWhiteSpace(_autoOptions.RequiredCountryCode) &&
+                !NodeCountry.Matches(candidate, _autoOptions.RequiredCountryCode))
             {
                 CleanupCandidateResources(newProc, newJob, newDir, httpPort, socksPort);
                 continue;
@@ -782,15 +837,19 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
                 CreateNoWindow = true
             };
 
-            var assetDir = Path.GetDirectoryName(binaryPath);
+            var binaryDir = Path.GetDirectoryName(binaryPath);
+            var assetDir = ResolveAssetDirectory(binaryDir);
             if (!string.IsNullOrEmpty(assetDir))
             {
                 startInfo.Environment["XRAY_LOCATION_ASSET"] = assetDir;
                 startInfo.Environment["V2RAY_LOCATION_ASSET"] = assetDir;
+            }
+            if (!string.IsNullOrEmpty(binaryDir))
+            {
                 var currentPath = startInfo.Environment.TryGetValue("PATH", out var existingPath) ? existingPath : Environment.GetEnvironmentVariable("PATH");
                 startInfo.Environment["PATH"] = string.IsNullOrEmpty(currentPath)
-                    ? $"{assetDir};{AppContext.BaseDirectory}"
-                    : $"{assetDir};{AppContext.BaseDirectory};{currentPath}";
+                    ? $"{binaryDir};{AppContext.BaseDirectory}"
+                    : $"{binaryDir};{AppContext.BaseDirectory};{currentPath}";
             }
 
             proc = new Process { StartInfo = startInfo };
@@ -889,16 +948,40 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
                 _activeTrafficVerified = true;
                 _status.CurrentLatencyMs = latencyMs;
                 _consecutiveMonitorFailures = 0;
+                _consecutiveSlowSamples = latencyMs >= 1500 ? _consecutiveSlowSamples + 1 : 0;
                 _status.State = ConnectionState.Connected;
                 _status.StatusDetails = $"Подключено: {node.DisplayName}. Доступ через прокси подтверждён ({latencyMs} ms).";
             }
             StateChanged?.Invoke(CurrentStatus);
             if (firstVerification)
             {
+                _lastSwitchTimestamp = DateTime.UtcNow;
                 await PersistDesiredConnectionStateAsync(ConnectionState.Connected, node, CancellationToken.None);
                 await RecordEventAsync(ActiveConnectionEventType.Connected, "Доступ к интернету через прокси подтверждён.", node.Id, snapshot.ActiveCoreId, latencyMs);
             }
             await PersistMonitorSampleAsync(node.Id, true, latencyMs, ProbeFailureType.None, null);
+
+            // Proactive degraded-node performance failover (respecting hold-down & hysteresis)
+            if (_consecutiveSlowSamples >= 3 &&
+                _failoverOptions.EnableAutoFailover &&
+                _autoOptions.Policy?.Preset != AutomationPreset.Manual &&
+                (DateTime.UtcNow - _lastSwitchTimestamp) >= _failoverOptions.PerformanceSwitchHoldDown)
+            {
+                _consecutiveSlowSamples = 0;
+                var allNodes = await _subscriptionRepo.GetAllNodesAsync();
+                var allHealth = await _healthRepo.GetAllNodeHealthAsync();
+                var allSubs = (await _subscriptionRepo.GetAllSubscriptionsAsync()).ToDictionary(s => s.Id, s => s);
+                var altCandidates = allNodes.Where(n => n.Id != node.Id).ToList();
+                var bestAlt = _nodeSelector.SelectBestNode(altCandidates, allHealth, allSubs, _autoOptions, _modeController.Mode, _nodeCooldowns);
+                if (bestAlt.IsSuccess && bestAlt.SelectedNode != null &&
+                    allHealth.TryGetValue(bestAlt.SelectedNode.Id, out var altHealth) &&
+                    altHealth.Status == NodeHealthStatus.Healthy &&
+                    altHealth.MedianRttMs > 0 &&
+                    altHealth.MedianRttMs + _failoverOptions.MinimumAbsoluteImprovementMs < latencyMs)
+                {
+                    await TriggerFailoverAsync($"Проактивное переключение: высокая задержка {latencyMs} ms (альтернатива ~{altHealth.MedianRttMs} ms).");
+                }
+            }
         }
         catch (Exception ex) { _logger?.LogWarning(ex, "Could not persist active latency."); }
         finally
@@ -1519,5 +1602,28 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         catch { }
 
         return address;
+    }
+
+    private static string? ResolveAssetDirectory(string? binaryDir)
+    {
+        string baseDir = AppContext.BaseDirectory;
+        string[] candidates =
+        {
+            Path.Combine(baseDir, "runtime", "resources"),
+            Path.Combine(baseDir, "runtime", "assets"),
+            Path.Combine(baseDir, "assets"),
+            binaryDir ?? string.Empty
+        };
+
+        foreach (var dir in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            if (File.Exists(Path.Combine(dir, "geosite.dat")) || File.Exists(Path.Combine(dir, "geoip.dat")))
+            {
+                return dir;
+            }
+        }
+
+        return binaryDir;
     }
 }

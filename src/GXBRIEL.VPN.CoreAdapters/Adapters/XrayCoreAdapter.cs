@@ -282,25 +282,33 @@ public sealed class XrayCoreAdapter : ICoreAdapter
                 ? "localhost"
                 : rawDirect;
             var proxyDns = string.IsNullOrWhiteSpace(profile.DnsSettings.ProxyDnsServer) ? "https://1.1.1.1/dns-query" : profile.DnsSettings.ProxyDnsServer.Trim();
+            var isFullVpn = profile.PresetType == RoutingPresetType.FullVpn;
+
+            var dnsServers = new JsonArray();
+            if (!isFullVpn)
+            {
+                dnsServers.Add(new JsonObject
+                {
+                    ["address"] = directDns,
+                    ["domains"] = new JsonArray { "geosite:category-ru", "geosite:cn", "domain:ru" },
+                    ["expectIPs"] = new JsonArray { "geoip:ru", "geoip:cn" }
+                });
+                dnsServers.Add(new JsonObject
+                {
+                    ["address"] = proxyDns,
+                    ["domains"] = new JsonArray { "geosite:geolocation-!cn" }
+                });
+            }
+            else
+            {
+                dnsServers.Add(proxyDns);
+            }
+            dnsServers.Add("1.1.1.1");
+            dnsServers.Add("localhost");
 
             config["dns"] = new JsonObject
             {
-                ["servers"] = new JsonArray
-                {
-                    new JsonObject
-                    {
-                        ["address"] = directDns,
-                        ["domains"] = new JsonArray { "geosite:category-ru", "geosite:cn", "domain:ru" },
-                        ["expectIPs"] = new JsonArray { "geoip:ru", "geoip:cn" }
-                    },
-                    new JsonObject
-                    {
-                        ["address"] = proxyDns,
-                        ["domains"] = new JsonArray { "geosite:geolocation-!cn" }
-                    },
-                    "1.1.1.1",
-                    "localhost"
-                },
+                ["servers"] = dnsServers,
                 ["tag"] = "dns-in"
             };
 
@@ -311,45 +319,58 @@ public sealed class XrayCoreAdapter : ICoreAdapter
             var rulesArray = routingNode["rules"]?.AsArray();
             if (rulesArray != null)
             {
-                var directIpList = new JsonArray();
-                if (System.Net.IPAddress.TryParse(directDns, out _) && !directDns.Equals("1.1.1.1", StringComparison.Ordinal))
+                if (!isFullVpn)
                 {
-                    directIpList.Add(directDns);
+                    var directIpList = new JsonArray();
+                    if (System.Net.IPAddress.TryParse(directDns, out _) && !directDns.Equals("1.1.1.1", StringComparison.Ordinal))
+                    {
+                        directIpList.Add(directDns);
+                    }
+                    directIpList.Add("77.88.8.1");
+                    directIpList.Add("77.88.8.2");
+                    directIpList.Add("77.88.8.8");
+
+                    // Direct DNS queries (Russian DNS goes direct)
+                    rulesArray.Insert(0, new JsonObject
+                    {
+                        ["type"] = "field",
+                        ["inboundTag"] = new JsonArray { "dns-in" },
+                        ["ip"] = directIpList,
+                        ["outboundTag"] = "direct"
+                    });
+
+                    // Remote DNS queries (All other DNS from dns-in must be routed via proxy)
+                    rulesArray.Insert(1, new JsonObject
+                    {
+                        ["type"] = "field",
+                        ["inboundTag"] = new JsonArray { "dns-in" },
+                        ["outboundTag"] = "proxy"
+                    });
+
+                    // Direct port 53 traffic to domestic directDns
+                    var port53Ips = new JsonArray();
+                    foreach (var nodeIp in directIpList)
+                    {
+                        port53Ips.Add(nodeIp!.GetValue<string>());
+                    }
+                    rulesArray.Insert(2, new JsonObject
+                    {
+                        ["type"] = "field",
+                        ["port"] = "53",
+                        ["ip"] = port53Ips,
+                        ["outboundTag"] = "direct"
+                    });
                 }
-                directIpList.Add("77.88.8.1");
-                directIpList.Add("77.88.8.2");
-                directIpList.Add("77.88.8.8");
-
-                // Direct DNS queries (Russian DNS goes direct)
-                rulesArray.Insert(0, new JsonObject
+                else
                 {
-                    ["type"] = "field",
-                    ["inboundTag"] = new JsonArray { "dns-in" },
-                    ["ip"] = directIpList,
-                    ["outboundTag"] = "direct"
-                });
-
-                // Remote DNS queries (All other DNS from dns-in must be routed via proxy)
-                rulesArray.Insert(1, new JsonObject
-                {
-                    ["type"] = "field",
-                    ["inboundTag"] = new JsonArray { "dns-in" },
-                    ["outboundTag"] = "proxy"
-                });
-
-                // Direct port 53 traffic to domestic directDns
-                var port53Ips = new JsonArray();
-                foreach (var nodeIp in directIpList)
-                {
-                    port53Ips.Add(nodeIp!.GetValue<string>());
+                    // FullVPN: strictly proxy all external DNS queries without domestic DNS shortcuts
+                    rulesArray.Insert(0, new JsonObject
+                    {
+                        ["type"] = "field",
+                        ["inboundTag"] = new JsonArray { "dns-in" },
+                        ["outboundTag"] = "proxy"
+                    });
                 }
-                rulesArray.Insert(2, new JsonObject
-                {
-                    ["type"] = "field",
-                    ["port"] = "53",
-                    ["ip"] = port53Ips,
-                    ["outboundTag"] = "direct"
-                });
             }
         }
 

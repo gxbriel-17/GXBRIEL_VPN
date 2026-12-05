@@ -91,10 +91,9 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
             return result;
         }
 
-        // Sort eligible nodes: Tested Eligible above Unknown Fallback, nodes with verified speed > 0 above untested speed, then by WeightedRankScore
+        // Sort eligible nodes: Tested Eligible above Unknown Fallback, then by WeightedRankScore (speed bonus is already factored inside WeightedRankScore)
         var sortedEligible = eligibleNodes
             .OrderByDescending(x => x.Entry.Eligibility == CandidateEligibility.Eligible)
-            .ThenByDescending(x => (healthMap.TryGetValue(x.Node.Id, out var h) ? h.SpeedMbps : 0) > 0.0)
             .ThenByDescending(x => x.Entry.WeightedRankScore)
             .ToList();
 
@@ -129,13 +128,20 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
     {
         // First attempt standard selection
         var initialResult = SelectBestNode(candidates, healthMap, subMap, options, mode);
-        if (initialResult.IsSuccess && initialResult.RankedCandidates.Any(c => c.Eligibility == CandidateEligibility.Eligible))
+        if (initialResult.IsSuccess && initialResult.SelectedNode != null &&
+            initialResult.RankedCandidates.Any(c => c.Eligibility == CandidateEligibility.Eligible))
         {
-            return initialResult;
+            var topHealth = healthMap.TryGetValue(initialResult.SelectedNode.Id, out var h) ? h : null;
+            var isFreshHealthy = topHealth != null && topHealth.Status == NodeHealthStatus.Healthy &&
+                topHealth.LastSuccessAt.HasValue && DateTime.UtcNow - topHealth.LastSuccessAt.Value <= TimeSpan.FromHours(6);
+            if (isFreshHealthy || options.Policy?.Preset == AutomationPreset.Manual)
+            {
+                return initialResult;
+            }
         }
 
         // Fast First-Connection Strategy:
-        // If 0 tested nodes exist or only Unknown nodes are available, take a small promising batch and test them JIT
+        // If 0 tested nodes exist or top candidates are stale/degraded, take a small promising batch and test them JIT
         var eligibleIds = initialResult.RankedCandidates
             .Where(c => c.Eligibility is CandidateEligibility.Eligible or CandidateEligibility.EligibleUnknownFallback)
             .Select(c => c.NodeId).ToHashSet(StringComparer.Ordinal);
@@ -172,6 +178,11 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
         try
         {
             session = await healthEngine.RunTestAsync(promisingBatch, testOptions, ct);
+        }
+        catch (InvalidOperationException)
+        {
+            // Another background/manual health session is already running; return cached selection cleanly
+            return initialResult;
         }
         finally
         {
@@ -375,9 +386,13 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
             {
                 baseScore += 12.0;
             }
-            else if (health.SpeedMbps > 0)
+            else if (health.SpeedMbps >= 1.0)
             {
                 baseScore += 6.0;
+            }
+            else if (health.SpeedMbps > 0)
+            {
+                baseScore -= 5.0; // Extremely sluggish measured throughput (<1 Mbps) should not beat fast healthy servers
             }
         }
 

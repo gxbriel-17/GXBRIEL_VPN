@@ -30,7 +30,7 @@ public sealed partial class MainViewModel
         : IsConnectionStartPending ? "Подключаемся…" : ConnectionProgressText;
 
     private bool CanToggleConnection() => !IsBusy &&
-        (!IsAnyTestingRunning || IsConnected || IsConnecting || IsKillSwitchActive);
+        (!IsAnyTestingRunning || IsConnected || IsConnecting || IsKillSwitchActive || (IsPrivateRouteMode && IsPrivateRouteBlocked));
 
     private bool CanCancelConnection() => IsConnectionStartPending && !IsConnectionCancellationRequested;
 

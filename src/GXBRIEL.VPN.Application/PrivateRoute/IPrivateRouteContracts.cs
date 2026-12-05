@@ -118,6 +118,12 @@ public interface IPrivateRouteHealthService
         CancellationToken ct = default);
 }
 
+/// <summary>Optional interface allowing the orchestrator to supply current entry/physical IPs for leak detection.</summary>
+public interface IPrivateRouteTargetAwareHealthService
+{
+    void UpdateKnownIps(string? entryIp, string? physicalIp);
+}
+
 /// <summary>
 /// Guards against DNS leaks in Private Route mode.
 /// Ensures no user DNS queries reach system DNS or physical NIC DNS.
@@ -209,6 +215,12 @@ public interface IPrivateRouteOrchestrator : IAsyncDisposable
 
     /// <summary>Run diagnostics and return a structured report.</summary>
     Task<PrivateRouteDiagnosticReport> RunDiagnosticsAsync(CancellationToken ct = default);
+
+    /// <summary>Optional country filter for automatic entry node selection.</summary>
+    void SetCountryFilter(string? countryCode) { }
+
+    /// <summary>Optional LAN access preference for Private Route.</summary>
+    void SetAllowLan(bool allowLan) { }
 }
 
 /// <summary>Structured diagnostic report for the diagnostics panel.</summary>
@@ -228,6 +240,8 @@ public sealed class PrivateRouteDiagnosticReport
     public string? TorVersion { get; set; }
     public string? ExitIp { get; set; }
     public string? ExitCountry { get; set; }
+    public bool TorProjectConfirmed { get; set; }
+    public string? EntryNodeSummary { get; set; }
 
     public List<string> Warnings { get; set; } = new();
     public List<string> Failures { get; set; } = new();

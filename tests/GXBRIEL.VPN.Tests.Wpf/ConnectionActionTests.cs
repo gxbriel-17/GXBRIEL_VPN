@@ -23,6 +23,8 @@ public sealed class ConnectionActionTests
     public Task CancelWaitsForStartupAndCleanupBeforeAllowingRetry(bool privateRoute, bool lateSuccess) => WpfHost.RunAsync(async () =>
     {
         var model = PresentationFixture.CreateModel();
+        PresentationFixture.Set(model, "_isLoadingPreferences", false);
+        PresentationFixture.Set(model, "_isPrivateRouteMode", false);
         model.IsPrivateRouteMode = privateRoute;
         var started = new TaskCompletionSource();
         var releaseStart = new TaskCompletionSource();
@@ -131,6 +133,107 @@ public sealed class ConnectionActionTests
         Assert.False(model.IsConnectionStopping);
         Assert.False(model.IsBusy);
     });
+
+    [Fact]
+    public Task ProtectionModeSwitchBlocksConflictingActionsAndExplainsReconnect() => WpfHost.RunAsync(async () =>
+    {
+        var model = PresentationFixture.CreateModel();
+        PresentationFixture.Set(model, "_isLoadingPreferences", false);
+        PresentationFixture.Set(model, "_isPrivateRouteMode", false);
+        PresentationFixture.Set(model, "_trafficSampleTimes", new Queue<DateTime>());
+        PresentationFixture.Set(model, "_downlinkHistory", new Queue<double>());
+        PresentationFixture.Set(model, "_uplinkHistory", new Queue<double>());
+        var releaseDisconnect = new TaskCompletionSource();
+        PresentationFixture.Set(model, "_connectionCoordinator", Stub<IConnectionCoordinator>((method, _) => method.Name switch
+        {
+            "DisconnectAsync" => releaseDisconnect.Task,
+            "get_CurrentStatus" => new ActiveConnectionStatus(),
+            _ => throw new InvalidOperationException(method.Name)
+        }));
+        model.IsConnected = true;
+
+        Assert.True(model.SetProtectionModeCommand.CanExecute("PrivateRoute"));
+        var switching = model.SetProtectionModeCommand.ExecuteAsync("PrivateRoute");
+        Assert.True(model.IsBusy);
+        Assert.False(model.SetProtectionModeCommand.CanExecute("Standard"));
+        Assert.Contains("останавливаем текущий VPN", model.StatusMessage, StringComparison.OrdinalIgnoreCase);
+
+        releaseDisconnect.SetResult();
+        await switching.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(model.IsPrivateRouteMode, model.StatusMessage);
+        Assert.False(model.IsBusy);
+        Assert.Contains("нажмите кнопку подключения", model.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.True(model.SetProtectionModeCommand.CanExecute("Standard"),
+            $"Busy={model.IsBusy}, connecting={model.IsConnecting}, tests={model.IsAnyTestingRunning}, maintenance={model.IsCoreMaintenanceRunning}, pending={model.IsConnectionStartPending}, stopping={model.IsConnectionStopping}");
+    });
+
+    [Fact]
+    public Task FailedCountrySwitchRestoresPreviousCountryAndLastKnownGoodNode() => WpfHost.RunAsync(async () =>
+    {
+        var model = PresentationFixture.CreateModel();
+        var filters = new List<string?>();
+        var nodeAttempts = new List<string>();
+        var autoAttempts = 0;
+        PresentationFixture.Set(model, "_connectionCoordinator", Stub<IConnectionCoordinator>((method, args) => method.Name switch
+        {
+            "DisconnectAsync" => Task.CompletedTask,
+            "SetCountryFilter" => RecordFilter(args, filters),
+            "ConnectAutoAsync" => Task.FromResult(++autoAttempts > 1),
+            "ConnectNodeAsync" => RecordNodeAttempt(args, nodeAttempts),
+            "get_CurrentStatus" => new ActiveConnectionStatus { StatusDetails = "Нет узлов в стране" },
+            _ => throw new InvalidOperationException(method.Name)
+        }));
+
+        var reconnect = typeof(MainViewModel).GetMethod("ReconnectForCountryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var task = (Task)reconnect.Invoke(model, ["NL", "JP", "node-previous"] )!;
+        await task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("NL", model.SelectedCountryCode);
+        Assert.Contains("NL", filters);
+        Assert.Equal(["node-previous"], nodeAttempts);
+        Assert.Contains("прежнее подключение", model.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.False(model.IsBusy);
+    });
+
+    [Fact]
+    public Task PrivateRouteStartupUsesSelectedCountryForEntryNodeSelection() => WpfHost.RunAsync(async () =>
+    {
+        var model = PresentationFixture.CreateModel();
+        model.IsPrivateRouteMode = true;
+        model.SelectedCountryCode = "NL";
+        string? appliedCountry = null;
+        PresentationFixture.Set(model, "_privateRouteOrchestrator", Stub<IPrivateRouteOrchestrator>((method, args) => method.Name switch
+        {
+            "SetCountryFilter" => RecordCountry(args, value => appliedCountry = value),
+            "StartAsync" => Task.CompletedTask,
+            _ => throw new InvalidOperationException(method.Name)
+        }));
+
+        await model.ToggleConnectionCommand.ExecuteAsync(null);
+
+        Assert.Equal("NL", appliedCountry);
+        Assert.False(model.IsBusy);
+        Assert.Contains("Private Route", model.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    });
+
+    private static object? RecordCountry(object?[]? args, Action<string?> capture)
+    {
+        capture(args?[0] as string);
+        return null;
+    }
+
+    private static object? RecordFilter(object?[]? args, List<string?> filters)
+    {
+        filters.Add(args?[0] as string);
+        return null;
+    }
+
+    private static Task<bool> RecordNodeAttempt(object?[]? args, List<string> attempts)
+    {
+        attempts.Add((string)args![0]!);
+        return Task.FromResult(true);
+    }
 
     [Fact]
     public void UnrelatedBusyOperationDisablesConnectButton() => WpfHost.Run(() =>

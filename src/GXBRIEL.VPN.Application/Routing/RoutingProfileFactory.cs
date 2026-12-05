@@ -119,6 +119,20 @@ public static class RoutingProfileFactory
                     IsEnabled = true
                 });
             }
+            foreach (var domain in lanGroup.Domains)
+            {
+                profile.Rules.Add(new RoutingRule
+                {
+                    ProfileId = profile.Id,
+                    Priority = 990,
+                    MatchType = RoutingMatchType.DomainSuffix,
+                    MatchValue = domain,
+                    Target = RoutingTarget.Direct,
+                    Description = "Локальные домены роутера и домашней сети",
+                    ServiceGroupId = lanGroup.Id,
+                    IsEnabled = true
+                });
+            }
         }
 
         return profile;
@@ -161,6 +175,20 @@ public static class RoutingProfileFactory
                     MatchValue = cidr,
                     Target = RoutingTarget.Direct,
                     Description = "Локальная сеть (LAN)",
+                    ServiceGroupId = lanGroup.Id,
+                    IsEnabled = true
+                });
+            }
+            foreach (var domain in lanGroup.Domains)
+            {
+                profile.Rules.Add(new RoutingRule
+                {
+                    ProfileId = profile.Id,
+                    Priority = 990,
+                    MatchType = RoutingMatchType.DomainSuffix,
+                    MatchValue = domain,
+                    Target = RoutingTarget.Direct,
+                    Description = "Локальные домены роутера и домашней сети",
                     ServiceGroupId = lanGroup.Id,
                     IsEnabled = true
                 });
@@ -235,6 +263,20 @@ public static class RoutingProfileFactory
                     MatchValue = cidr,
                     Target = RoutingTarget.Direct,
                     Description = "Локальная сеть (LAN)",
+                    ServiceGroupId = lanGroup.Id,
+                    IsEnabled = true
+                });
+            }
+            foreach (var domain in lanGroup.Domains)
+            {
+                profile.Rules.Add(new RoutingRule
+                {
+                    ProfileId = profile.Id,
+                    Priority = 990,
+                    MatchType = RoutingMatchType.DomainSuffix,
+                    MatchValue = domain,
+                    Target = RoutingTarget.Direct,
+                    Description = "Локальные домены роутера и домашней сети",
                     ServiceGroupId = lanGroup.Id,
                     IsEnabled = true
                 });

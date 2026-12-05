@@ -10,11 +10,11 @@ using Microsoft.Extensions.Logging;
 
 namespace GXBRIEL.VPN.Infrastructure.PrivateRoute;
 
-public sealed class PrivateRouteHealthService : IPrivateRouteHealthService
+public sealed class PrivateRouteHealthService : IPrivateRouteHealthService, IPrivateRouteTargetAwareHealthService
 {
     private readonly ILogger<PrivateRouteHealthService>? _logger;
-    private readonly string? _knownEntryIp;
-    private readonly string? _knownPhysicalIp;
+    private volatile string? _knownEntryIp;
+    private volatile string? _knownPhysicalIp;
 
     public PrivateRouteHealthService(
         string? knownEntryIp = null,
@@ -24,6 +24,13 @@ public sealed class PrivateRouteHealthService : IPrivateRouteHealthService
         _knownEntryIp = knownEntryIp;
         _knownPhysicalIp = knownPhysicalIp;
         _logger = logger;
+    }
+
+    public void UpdateKnownIps(string? entryIp, string? physicalIp)
+    {
+        _knownEntryIp = string.IsNullOrWhiteSpace(entryIp) ? null : entryIp.Trim();
+        if (!string.IsNullOrWhiteSpace(physicalIp))
+            _knownPhysicalIp = physicalIp.Trim();
     }
 
     public async Task<PrivateRouteHealthReport> CheckAsync(int privateSocksPort, CancellationToken ct = default)
@@ -56,6 +63,7 @@ public sealed class PrivateRouteHealthService : IPrivateRouteHealthService
         // 2. Tor Verification & Internet Connectivity
         var torResult = await VerifyTorAsync(privateSocksPort, ct);
         sw.Stop();
+        report.Verification = torResult;
 
         if (torResult.IsVerified)
         {

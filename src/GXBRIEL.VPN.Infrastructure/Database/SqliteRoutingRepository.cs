@@ -182,8 +182,8 @@ public sealed class SqliteRoutingRepository : IRoutingProfileRepository
                 await using var rCmd = conn.CreateCommand();
                 rCmd.Transaction = tx;
                 rCmd.CommandText = """
-                    INSERT INTO RoutingRule (Id, ProfileId, Priority, MatchType, MatchValue, Target, Port, Protocol, ServiceGroupId, Description, IsEnabled)
-                    VALUES (@Id, @ProfileId, @Priority, @MatchType, @MatchValue, @Target, @Port, @Protocol, @ServiceGroupId, @Description, @IsEnabled);
+                    INSERT INTO RoutingRule (Id, ProfileId, Priority, MatchType, MatchValue, Target, Port, Protocol, ServiceGroupId, Description, IsEnabled, IsUserCustom)
+                    VALUES (@Id, @ProfileId, @Priority, @MatchType, @MatchValue, @Target, @Port, @Protocol, @ServiceGroupId, @Description, @IsEnabled, @IsUserCustom);
                     """;
                 rCmd.Parameters.AddWithValue("@Id", rule.Id);
                 rCmd.Parameters.AddWithValue("@ProfileId", profile.Id);
@@ -196,6 +196,7 @@ public sealed class SqliteRoutingRepository : IRoutingProfileRepository
                 rCmd.Parameters.AddWithValue("@ServiceGroupId", (object?)rule.ServiceGroupId ?? DBNull.Value);
                 rCmd.Parameters.AddWithValue("@Description", (object?)rule.Description ?? DBNull.Value);
                 rCmd.Parameters.AddWithValue("@IsEnabled", rule.IsEnabled ? 1 : 0);
+                rCmd.Parameters.AddWithValue("@IsUserCustom", rule.IsUserCustom ? 1 : 0);
                 await rCmd.ExecuteNonQueryAsync(ct);
             }
 
@@ -336,8 +337,8 @@ public sealed class SqliteRoutingRepository : IRoutingProfileRepository
         await conn.OpenAsync(ct);
 
         const string sql = """
-            INSERT INTO RoutingRule (Id, ProfileId, Priority, MatchType, MatchValue, Target, Port, Protocol, ServiceGroupId, Description, IsEnabled)
-            VALUES (@Id, @ProfileId, @Priority, @MatchType, @MatchValue, @Target, @Port, @Protocol, @ServiceGroupId, @Description, @IsEnabled)
+            INSERT INTO RoutingRule (Id, ProfileId, Priority, MatchType, MatchValue, Target, Port, Protocol, ServiceGroupId, Description, IsEnabled, IsUserCustom)
+            VALUES (@Id, @ProfileId, @Priority, @MatchType, @MatchValue, @Target, @Port, @Protocol, @ServiceGroupId, @Description, @IsEnabled, @IsUserCustom)
             ON CONFLICT(Id) DO UPDATE SET
                 Priority = excluded.Priority,
                 MatchType = excluded.MatchType,
@@ -347,7 +348,8 @@ public sealed class SqliteRoutingRepository : IRoutingProfileRepository
                 Protocol = excluded.Protocol,
                 ServiceGroupId = excluded.ServiceGroupId,
                 Description = excluded.Description,
-                IsEnabled = excluded.IsEnabled;
+                IsEnabled = excluded.IsEnabled,
+                IsUserCustom = excluded.IsUserCustom;
             """;
 
         await using var cmd = conn.CreateCommand();
@@ -363,6 +365,7 @@ public sealed class SqliteRoutingRepository : IRoutingProfileRepository
         cmd.Parameters.AddWithValue("@ServiceGroupId", (object?)rule.ServiceGroupId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Description", (object?)rule.Description ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@IsEnabled", rule.IsEnabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("@IsUserCustom", rule.IsUserCustom ? 1 : 0);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -447,7 +450,7 @@ public sealed class SqliteRoutingRepository : IRoutingProfileRepository
         await using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = """
-                SELECT Id, ProfileId, Priority, MatchType, MatchValue, Target, Port, Protocol, ServiceGroupId, Description, IsEnabled
+                SELECT Id, ProfileId, Priority, MatchType, MatchValue, Target, Port, Protocol, ServiceGroupId, Description, IsEnabled, IsUserCustom
                 FROM RoutingRule
                 WHERE ProfileId = @ProfileId
                 ORDER BY Priority DESC;
@@ -565,7 +568,8 @@ public sealed class SqliteRoutingRepository : IRoutingProfileRepository
             Protocol = r.IsDBNull(7) ? null : r.GetString(7),
             ServiceGroupId = r.IsDBNull(8) ? null : r.GetString(8),
             Description = r.IsDBNull(9) ? null : r.GetString(9),
-            IsEnabled = r.GetInt32(10) == 1
+            IsEnabled = r.GetInt32(10) == 1,
+            IsUserCustom = r.FieldCount > 11 && !r.IsDBNull(11) && r.GetInt32(11) == 1
         };
     }
 }

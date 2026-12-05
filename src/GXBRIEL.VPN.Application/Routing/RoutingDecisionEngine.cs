@@ -57,17 +57,25 @@ public class RoutingDecisionEngine : IRoutingDecisionEngine
             inputDomain = input.DestinationHost.Trim().ToLowerInvariant();
         }
 
+        // Build enabled ServiceOverrides lookup so group overrides apply consistently
+        var serviceOverrides = profile.ServiceOverrides
+            .Where(o => o.IsEnabled && !string.IsNullOrWhiteSpace(o.ServiceGroupId))
+            .GroupBy(o => o.ServiceGroupId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last().Target, StringComparer.OrdinalIgnoreCase);
+
         foreach (var rule in activeRules)
         {
             if (MatchesRule(rule, inputDomain, inputIp, input.DestinationPort, input.Protocol, input.ProcessName))
             {
+                var effectiveTarget = ResolveEffectiveTarget(rule, serviceOverrides);
+                var effectivePriority = RoutingRuleOrder.Priority(rule);
                 return new RoutingDecision
                 {
-                    Target = rule.Target,
-                    Reason = $"Matched rule: {rule.Description ?? rule.MatchValue} ({rule.MatchType} '{rule.MatchValue}', priority {RoutingRuleOrder.Priority(rule)})",
+                    Target = effectiveTarget,
+                    Reason = $"Matched rule: {rule.Description ?? rule.MatchValue} ({rule.MatchType} '{rule.MatchValue}', priority {effectivePriority})",
                     MatchedRuleId = rule.Id,
                     Confidence = 1.0,
-                    MatchedRulePriority = RoutingRuleOrder.Priority(rule)
+                    MatchedRulePriority = effectivePriority
                 };
             }
         }
@@ -93,17 +101,38 @@ public class RoutingDecisionEngine : IRoutingDecisionEngine
             ProcessName = processName
         };
 
-        if (IPAddress.TryParse(query, out var parsedIp))
+        var trimmedQuery = query?.Trim() ?? string.Empty;
+        if (Uri.TryCreate(trimmedQuery, UriKind.Absolute, out var fullUri) && !string.IsNullOrEmpty(fullUri.Host) &&
+            (fullUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || fullUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
         {
-            input.DestinationIp = query;
+            trimmedQuery = fullUri.IsDefaultPort ? fullUri.Host : $"{fullUri.Host}:{fullUri.Port}";
+            steps.Add($"Extracted target from URL: '{trimmedQuery}'");
+        }
+
+        if (IPAddress.TryParse(trimmedQuery, out var parsedIp))
+        {
+            input.DestinationIp = parsedIp.ToString();
             steps.Add($"Target identified as IP Address: {parsedIp}");
+        }
+        else if (trimmedQuery.StartsWith('[') && trimmedQuery.Contains("]:"))
+        {
+            var closeBracket = trimmedQuery.IndexOf(']');
+            var hostPart = trimmedQuery[1..closeBracket];
+            var portPart = trimmedQuery[(closeBracket + 2)..];
+            input.DestinationIp = IPAddress.TryParse(hostPart, out var bracketIp) ? bracketIp.ToString() : null;
+            if (input.DestinationIp == null) input.DestinationHost = hostPart;
+            if (int.TryParse(portPart, out var port))
+            {
+                input.DestinationPort = port;
+                steps.Add($"Target identified as IPv6/Host: '{hostPart}', Port: {port}");
+            }
         }
         else
         {
             // Check if host contains port
-            if (query.Contains(':') && !query.Contains("::"))
+            if (trimmedQuery.Count(c => c == ':') == 1)
             {
-                var parts = query.Split(':');
+                var parts = trimmedQuery.Split(':');
                 input.DestinationHost = parts[0];
                 if (int.TryParse(parts[1], out var port))
                 {
@@ -113,7 +142,7 @@ public class RoutingDecisionEngine : IRoutingDecisionEngine
             }
             else
             {
-                input.DestinationHost = query;
+                input.DestinationHost = trimmedQuery;
                 steps.Add($"Target identified as Domain Name: '{input.DestinationHost}'");
             }
         }
@@ -177,13 +206,20 @@ public class RoutingDecisionEngine : IRoutingDecisionEngine
             inputDomain = input.DestinationHost.Trim().ToLowerInvariant();
         }
 
+        var serviceOverrides = profile.ServiceOverrides
+            .Where(o => o.IsEnabled && !string.IsNullOrWhiteSpace(o.ServiceGroupId))
+            .GroupBy(o => o.ServiceGroupId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last().Target, StringComparer.OrdinalIgnoreCase);
+
         RoutingRule? matchedRule = null;
+        RoutingTarget matchedTarget = profile.FallbackTarget;
         foreach (var rule in activeRules)
         {
             var matches = MatchesRule(rule, inputDomain, inputIp, input.DestinationPort, input.Protocol, input.ProcessName);
             if (matches)
             {
-                steps.Add($"[MATCH] Priority {RoutingRuleOrder.Priority(rule)}: {rule.MatchType}='{rule.MatchValue}' ({rule.Description}) -> Target: {rule.Target}");
+                matchedTarget = ResolveEffectiveTarget(rule, serviceOverrides);
+                steps.Add($"[MATCH] Priority {RoutingRuleOrder.Priority(rule)}: {rule.MatchType}='{rule.MatchValue}' ({rule.Description}) -> Target: {matchedTarget}");
                 matchedRule = rule;
                 break;
             }
@@ -200,22 +236,25 @@ public class RoutingDecisionEngine : IRoutingDecisionEngine
         RoutingDecision finalDecision;
         if (matchedRule != null)
         {
+            var effectivePriority = RoutingRuleOrder.Priority(matchedRule);
             finalDecision = new RoutingDecision
             {
-                Target = matchedRule.Target,
-                Reason = $"Matched rule: {matchedRule.Description ?? matchedRule.MatchValue} ({matchedRule.MatchType} '{matchedRule.MatchValue}', priority {matchedRule.Priority})",
+                Target = matchedTarget,
+                Reason = $"Matched rule: {matchedRule.Description ?? matchedRule.MatchValue} ({matchedRule.MatchType} '{matchedRule.MatchValue}', priority {effectivePriority})",
                 MatchedRuleId = matchedRule.Id,
                 Confidence = 1.0,
-                MatchedRulePriority = matchedRule.Priority
+                MatchedRulePriority = effectivePriority
             };
         }
         else
         {
-            steps.Add($"[FALLBACK] No explicit rule matched. Applying profile fallback -> Target: {profile.FallbackTarget}");
+            var hasRuntimeGeoRules = activeRules.Any(r => r.MatchType is RoutingMatchType.GeoIP or RoutingMatchType.GeoSite);
+            var geoNote = hasRuntimeGeoRules ? " (GeoIP/GeoSite rules are evaluated inside the VPN core at runtime)" : string.Empty;
+            steps.Add($"[FALLBACK] No explicit domain/IP rule matched. Applying profile fallback -> Target: {profile.FallbackTarget}{geoNote}");
             finalDecision = new RoutingDecision
             {
                 Target = profile.FallbackTarget,
-                Reason = $"Fallback target for profile '{profile.Name}'",
+                Reason = $"Fallback target for profile '{profile.Name}'{geoNote}",
                 MatchedRuleId = null,
                 Confidence = 0.5,
                 MatchedRulePriority = 0
@@ -232,18 +271,29 @@ public class RoutingDecisionEngine : IRoutingDecisionEngine
         };
     }
 
+    private static RoutingTarget ResolveEffectiveTarget(RoutingRule rule, IReadOnlyDictionary<string, RoutingTarget> serviceOverrides)
+    {
+        if (!rule.IsUserCustom && !string.IsNullOrWhiteSpace(rule.ServiceGroupId) &&
+            serviceOverrides.TryGetValue(rule.ServiceGroupId, out var overriddenTarget))
+        {
+            return overriddenTarget;
+        }
+        return rule.Target;
+    }
+
     private static bool MatchesRule(RoutingRule rule, string? domain, IPAddress? ip, int? port, string? protocol, string? processName)
     {
         // 1. Port filter
-        if (!string.IsNullOrWhiteSpace(rule.Port) && port.HasValue)
+        if (!string.IsNullOrWhiteSpace(rule.Port))
         {
-            if (!MatchesPort(rule.Port, port.Value)) return false;
+            if (!port.HasValue || !MatchesPort(rule.Port, port.Value)) return false;
         }
 
         // 2. Protocol filter
         if (!string.IsNullOrWhiteSpace(rule.Protocol) && !string.IsNullOrWhiteSpace(protocol))
         {
-            if (!string.Equals(rule.Protocol, protocol, StringComparison.OrdinalIgnoreCase)) return false;
+            var protos = rule.Protocol.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (!protos.Any(p => string.Equals(p, protocol, StringComparison.OrdinalIgnoreCase))) return false;
         }
 
         // 3. Process filter

@@ -167,7 +167,8 @@
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="border" Property="Background" Value="#1E2232" />
                             <Setter Property="Foreground" Value="{DynamicResource BrushTextMuted}" />
-                            <Setter TargetName="border" Property="Opacity" Value="0.6" />
+                            <Setter TargetName="border" Property="Opacity" Value="0.5" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -246,7 +247,8 @@
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="border" Property="Background" Value="#1E2232" />
                             <Setter Property="Foreground" Value="{DynamicResource BrushTextMuted}" />
-                            <Setter TargetName="border" Property="Opacity" Value="0.6" />
+                            <Setter TargetName="border" Property="Opacity" Value="0.5" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -335,6 +337,8 @@
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource BrushTextMuted}" />
                             <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource BrushBorderSubtle}" />
+                            <Setter TargetName="border" Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -644,6 +648,11 @@
                                 </BeginStoryboard>
                             </Trigger.EnterActions>
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="border" Property="Opacity" Value="0.4" />
+                            <Setter Property="Foreground" Value="{DynamicResource BrushTextMuted}" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -722,6 +731,10 @@
                                     </Storyboard>
                                 </BeginStoryboard>
                             </Trigger.ExitActions>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="border" Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1028,6 +1041,10 @@
                                 </BeginStoryboard>
                             </Trigger.EnterActions>
                         </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="border" Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -1064,6 +1081,10 @@
                             <Setter TargetName="border" Property="BorderThickness" Value="1" />
                             <Setter Property="Foreground" Value="#FFFFFF" />
                             <Setter Property="FontWeight" Value="SemiBold" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="border" Property="Opacity" Value="0.45" />
+                            <Setter Property="Cursor" Value="Arrow" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1444,13 +1465,9 @@
                     <Border x:Name="DGR_Border" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" SnapsToDevicePixels="True">
                         <Grid>
-                            <!-- Glowing Left Indicator Pill for active/selected/hovered row -->
+                            <!-- Indicator Pill for active/selected/hovered row (no per-row DropShadowEffect for smooth 60fps scroll) -->
                             <Border x:Name="IndicatorPill" Width="3" HorizontalAlignment="Left" CornerRadius="1.5"
-                                    Background="{DynamicResource BrushAccentPrimary}" Opacity="0" Margin="2,6,0,6">
-                                <Border.Effect>
-                                    <DropShadowEffect BlurRadius="6" Color="#6366F1" Opacity="0.85" ShadowDepth="0" />
-                                </Border.Effect>
-                            </Border>
+                                    Background="{DynamicResource BrushAccentPrimary}" Opacity="0" Margin="2,6,0,6" />
                             <SelectiveScrollingGrid>
                                 <SelectiveScrollingGrid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>

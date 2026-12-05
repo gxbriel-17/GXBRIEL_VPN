@@ -103,20 +103,34 @@ public sealed class PrivateRouteConfigBuilder : IPrivateRouteConfigBuilder
 
         if (isTun && tunOptions != null)
         {
+            var tunAddresses = new JsonArray { tunOptions.Inet4Address };
+            if (!string.IsNullOrWhiteSpace(tunOptions.Inet6Address))
+            {
+                tunAddresses.Add(tunOptions.Inet6Address);
+            }
+
             var tunInbound = new JsonObject
             {
                 ["type"] = "tun",
                 ["tag"] = "tun-in",
                 ["interface_name"] = tunOptions.InterfaceName,
-                ["inet4_address"] = tunOptions.Inet4Address,
+                ["address"] = tunAddresses,
                 ["auto_route"] = tunOptions.AutoRoute,
                 ["strict_route"] = tunOptions.StrictRoute,
                 ["stack"] = tunOptions.Stack,
                 ["mtu"] = tunOptions.Mtu
             };
-            if (!string.IsNullOrWhiteSpace(tunOptions.Inet6Address))
+            if (allowLan)
             {
-                tunInbound["inet6_address"] = tunOptions.Inet6Address;
+                tunInbound["route_exclude_address"] = new JsonArray
+                {
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16",
+                    "169.254.0.0/16",
+                    "fc00::/7",
+                    "fe80::/10"
+                };
             }
             inbounds.Add(tunInbound);
         }
@@ -198,13 +212,16 @@ public sealed class PrivateRouteConfigBuilder : IPrivateRouteConfigBuilder
             }
         };
 
-        // Strict fail-closed: Private RFC1918 IPs cannot route over Tor
-        rules.Add(new JsonObject
+        if (!allowLan)
         {
-            ["ip_is_private"] = true,
-            ["action"] = "reject",
-            ["method"] = "drop"
-        });
+            // Strict fail-closed: Private RFC1918 IPs cannot route over Tor when LAN access is disabled
+            rules.Add(new JsonObject
+            {
+                ["ip_is_private"] = true,
+                ["action"] = "reject",
+                ["method"] = "drop"
+            });
+        }
 
         // 7. Full sing-box configuration
         var config = new JsonObject
@@ -266,15 +283,33 @@ public sealed class PrivateRouteConfigBuilder : IPrivateRouteConfigBuilder
             };
 
             proc.Start();
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
-            await proc.WaitForExitAsync(ct);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+                await proc.WaitForExitAsync(timeoutCts.Token);
 
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            var output = string.IsNullOrWhiteSpace(stdout) ? stderr : stdout;
+                var stdout = await stdoutTask;
+                var stderr = await stderrTask;
+                var output = string.IsNullOrWhiteSpace(stdout) ? stderr : stdout;
 
-            return (proc.ExitCode == 0, output.Trim());
+                return (proc.ExitCode == 0, output.Trim());
+            }
+            finally
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                        proc.Kill(entireProcessTree: true);
+                }
+                catch { }
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "sing-box config validation timed out.");
         }
         catch (Exception ex)
         {
@@ -288,23 +323,38 @@ public sealed class PrivateRouteConfigBuilder : IPrivateRouteConfigBuilder
             return _singBoxBinaryPath;
 
         var baseDir = AppContext.BaseDirectory;
-        var candidates = new List<string>
-        {
-            Path.Combine(baseDir, "runtime", "cores", "sing-box", "versions", "1.13.19", "sing-box.exe"),
-            Path.Combine(baseDir, "runtime", "cores", "sing-box", "sing-box.exe")
-        };
+        var candidates = new List<string>();
+        AddSingBoxCandidates(candidates, baseDir);
 
         var currentDir = new DirectoryInfo(baseDir);
         for (int i = 0; i < 5 && currentDir != null; i++)
         {
-            candidates.Add(Path.Combine(currentDir.FullName, "runtime", "cores", "sing-box", "versions", "1.13.19", "sing-box.exe"));
-            candidates.Add(Path.Combine(currentDir.FullName, "runtime", "cores", "sing-box", "sing-box.exe"));
+            AddSingBoxCandidates(candidates, currentDir.FullName);
             currentDir = currentDir.Parent;
         }
 
         var localAppData = System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData);
-        candidates.Add(Path.Combine(localAppData, "GXBRIEL_VPN", "runtime", "cores", "sing-box", "versions", "1.13.19", "sing-box.exe"));
+        AddSingBoxCandidates(candidates, Path.Combine(localAppData, "GXBRIEL_VPN"));
 
         return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static void AddSingBoxCandidates(List<string> candidates, string rootDir)
+    {
+        var versionsDir = Path.Combine(rootDir, "runtime", "cores", "sing-box", "versions");
+        if (Directory.Exists(versionsDir))
+        {
+            try
+            {
+                foreach (var versionDir in Directory.GetDirectories(versionsDir).OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    candidates.Add(Path.Combine(versionDir, "sing-box.exe"));
+                }
+            }
+            catch { }
+        }
+
+        candidates.Add(Path.Combine(rootDir, "runtime", "cores", "sing-box", "versions", "1.13.19", "sing-box.exe"));
+        candidates.Add(Path.Combine(rootDir, "runtime", "cores", "sing-box", "sing-box.exe"));
     }
 }

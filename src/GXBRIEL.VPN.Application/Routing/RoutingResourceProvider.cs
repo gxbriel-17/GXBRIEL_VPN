@@ -63,12 +63,22 @@ public class RoutingResourceProvider : IRoutingResourceProvider
 
     private IEnumerable<string> GetCandidatePaths(string fileName)
     {
+        yield return Path.Combine(_baseResourceDirectory, "resources", fileName);
         yield return Path.Combine(_baseResourceDirectory, "assets", fileName);
         yield return Path.Combine(_baseResourceDirectory, fileName);
-        yield return Path.Combine(_baseResourceDirectory, "cores", "xray", "versions", "26.7.28", fileName);
-        yield return Path.Combine(_baseResourceDirectory, "cores", "sing-box", "versions", "1.13.19", fileName);
-        yield return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName);
+        yield return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime", "resources", fileName);
+        yield return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime", "assets", fileName);
         yield return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", fileName);
+        yield return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName);
+
+        var xrayVersions = Path.Combine(_baseResourceDirectory, "cores", "xray", "versions");
+        if (Directory.Exists(xrayVersions))
+        {
+            foreach (var dir in Directory.GetDirectories(xrayVersions))
+            {
+                yield return Path.Combine(dir, fileName);
+            }
+        }
     }
 
     private static string FindResourceRoot()

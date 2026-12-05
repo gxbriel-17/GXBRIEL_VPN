@@ -122,6 +122,8 @@ public sealed class PrivateRouteHealthReport
     public int InternetLatencyMs { get; set; } = -1;
     public string? InternetFailureReason { get; set; }
 
+    public TorVerificationResult? Verification { get; set; }
+
     public bool AllHealthy => EntryHealthOk && TorHealthOk && InternetHealthOk;
 
     public DateTime MeasuredAt { get; set; } = DateTime.UtcNow;

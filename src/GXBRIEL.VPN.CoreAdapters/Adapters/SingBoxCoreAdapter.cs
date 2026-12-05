@@ -334,15 +334,16 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
     {
         var rawDirect = profile?.DnsSettings?.DirectDnsServer?.Trim();
         var rawProxy = profile?.DnsSettings?.ProxyDnsServer?.Trim();
+        var firstDirectToken = rawDirect?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
 
         JsonObject localDns;
-        if (string.IsNullOrWhiteSpace(rawDirect) || rawDirect.Equals("local", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(firstDirectToken) || firstDirectToken.Equals("local", StringComparison.OrdinalIgnoreCase))
         {
             localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = "77.88.8.8", ["detour"] = "direct" };
         }
-        else if (System.Net.IPAddress.TryParse(rawDirect, out _))
+        else if (System.Net.IPAddress.TryParse(firstDirectToken, out _))
         {
-            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = rawDirect, ["detour"] = "direct" };
+            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = firstDirectToken, ["detour"] = "direct" };
         }
         else
         {
@@ -393,14 +394,46 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
 
         if (profile == null || profile.PresetType != RoutingPresetType.FullVpn)
         {
-            dnsConfig["rules"] = new JsonArray
+            var directSuffixSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".ru", ".su", ".xn--p1ai" };
+            var directExactSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (profile != null)
             {
-                new JsonObject
+                var serviceOverrides = profile.ServiceOverrides
+                    .Where(o => o.IsEnabled && !string.IsNullOrWhiteSpace(o.ServiceGroupId))
+                    .GroupBy(o => o.ServiceGroupId, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.Last().Target, StringComparer.OrdinalIgnoreCase);
+
+                foreach (var rule in profile.Rules.Where(r => r.IsEnabled))
                 {
-                    ["domain_suffix"] = new JsonArray { ".ru", ".su", ".xn--p1ai" },
-                    ["server"] = "local-dns"
+                    var effectiveTarget = (!rule.IsUserCustom && !string.IsNullOrWhiteSpace(rule.ServiceGroupId) &&
+                        serviceOverrides.TryGetValue(rule.ServiceGroupId, out var ovr)) ? ovr : rule.Target;
+                    if (effectiveTarget != RoutingTarget.Direct) continue;
+
+                    if (rule.MatchType == RoutingMatchType.DomainSuffix && !string.IsNullOrWhiteSpace(rule.MatchValue))
+                    {
+                        var val = rule.MatchValue.Trim().TrimStart('.');
+                        if (!string.IsNullOrEmpty(val)) directSuffixSet.Add(val);
+                    }
+                    else if (rule.MatchType == RoutingMatchType.DomainExact && !string.IsNullOrWhiteSpace(rule.MatchValue))
+                    {
+                        var val = rule.MatchValue.Trim();
+                        if (!string.IsNullOrEmpty(val)) directExactSet.Add(val);
+                    }
                 }
+            }
+
+            var directRule = new JsonObject
+            {
+                ["domain_suffix"] = new JsonArray(directSuffixSet.Select(s => (JsonNode)JsonValue.Create(s)!).ToArray()),
+                ["server"] = "local-dns"
             };
+            if (directExactSet.Count > 0)
+            {
+                directRule["domain"] = new JsonArray(directExactSet.Select(s => (JsonNode)JsonValue.Create(s)!).ToArray());
+            }
+
+            dnsConfig["rules"] = new JsonArray { directRule };
         }
 
         return dnsConfig;

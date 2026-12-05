@@ -123,12 +123,17 @@ public sealed class TorRuntimeManager : ITorRuntimeManager
                         string? exePath = null;
                         try { exePath = proc.MainModule?.FileName; } catch { }
 
-                        if (exePath != null && exePath.Contains("Tor Browser", StringComparison.OrdinalIgnoreCase))
+                        if (string.IsNullOrEmpty(exePath))
                         {
                             continue;
                         }
 
-                        if (exePath != null && ourTorExe != null &&
+                        if (exePath.Contains("Tor Browser", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        if (ourTorExe != null &&
                             !exePath.Equals(ourTorExe, StringComparison.OrdinalIgnoreCase) &&
                             !exePath.Contains("GXBRIEL", StringComparison.OrdinalIgnoreCase))
                         {
@@ -151,9 +156,9 @@ public sealed class TorRuntimeManager : ITorRuntimeManager
                         string? exePath = null;
                         try { exePath = proc.MainModule?.FileName; } catch { }
 
-                        if (exePath != null &&
-                            !exePath.Contains("GXBRIEL", StringComparison.OrdinalIgnoreCase) &&
-                            !exePath.Contains(AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase))
+                        if (string.IsNullOrEmpty(exePath) ||
+                            (!exePath.Contains("GXBRIEL", StringComparison.OrdinalIgnoreCase) &&
+                             !exePath.Contains(AppContext.BaseDirectory, StringComparison.OrdinalIgnoreCase)))
                         {
                             continue;
                         }
@@ -246,7 +251,7 @@ public sealed class TorRuntimeManager : ITorRuntimeManager
                 return line?.Trim();
             }
 
-            return KnownVersion;
+            return null;
         }
         catch (Exception ex)
         {
@@ -271,16 +276,6 @@ public sealed class TorRuntimeManager : ITorRuntimeManager
                 UnavailableReason = "Tor executable (tor.exe) not found in runtime directory or AppData."
             };
         }
-
-        string? hash = null;
-        try
-        {
-            using var sha = SHA256.Create();
-            using var stream = File.OpenRead(exePath);
-            var hashBytes = sha.ComputeHash(stream);
-            hash = Convert.ToHexString(hashBytes);
-        }
-        catch { }
 
         return new TorRuntimeInfo
         {

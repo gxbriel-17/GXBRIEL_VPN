@@ -233,6 +233,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _searchFilterDebounceCts;
 
     private CancellationTokenSource? _savePrefsDebounceCts;
+    private DispatcherTimer? _periodicHealthTimer;
 
     private ApplicationUpdateManifest? _latestManifest;
 
@@ -678,20 +679,56 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private SubscriptionItemViewModel? _selectedSubscription;
 
     [ObservableProperty]
-
     private string _explainDomainInput = "youtube.com";
 
     [ObservableProperty]
+    private string _explainProcessInput = string.Empty;
 
+    [ObservableProperty]
     private string _explainTargetText = "ЧЕРЕЗ VPN";
 
     [ObservableProperty]
-
-    private string _explainReasonText = "Правило: Заблокированные медиасервисы (GeoSite: category-media)";
+    private string _explainReasonText = "Введите домен, URL или IP (например, youtube.com или 192.168.1.1) и нажмите «Проверить».";
 
     [ObservableProperty]
+    private string _explainStepsText = string.Empty;
 
+    [ObservableProperty]
+    private bool _explainIsError;
+
+    [ObservableProperty]
+    private bool _explainHasQuickDomain;
+
+    private string _lastExplainedDomain = string.Empty;
+
+    [ObservableProperty]
     private bool _isExplainResultVisible;
+
+    [ObservableProperty]
+    private string _geoResourcesStatusText = "Geo-базы: проверка...";
+
+    [ObservableProperty]
+    private string _customAppExecutableInput = string.Empty;
+
+    [ObservableProperty]
+    private string _customAppTarget = "Proxy";
+
+    [ObservableProperty]
+    private string _appRoutingFeedback = string.Empty;
+
+    [ObservableProperty]
+    private bool _isLoadingApps;
+
+    [ObservableProperty]
+    private DiscoveredApplication? _selectedDiscoveredApp;
+
+    [ObservableProperty]
+    private bool _customDomainIsError;
+
+    public ObservableCollection<RoutingApplication> ProfileApplications { get; } = new();
+    public ObservableCollection<DiscoveredApplication> AvailableApps { get; } = new();
+    private readonly RoutingResourceProvider _routingResourceProvider = new(NullLogger<RoutingResourceProvider>.Instance);
+    private readonly ApplicationDiscoveryService _appDiscoveryService = new(NullLogger<ApplicationDiscoveryService>.Instance);
 
     [ObservableProperty]
 
@@ -899,11 +936,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [NotifyPropertyChangedFor("IsDisconnectedIdle")]
 
+    [NotifyPropertyChangedFor("IsPrivateRouteBootstrapping")]
+
     private bool _isPrivateRouteMode;
 
     [ObservableProperty]
 
+    [NotifyPropertyChangedFor("IsPrivateRouteBootstrapping")]
+
     private PrivateRouteState _privateRouteState;
+
+    [ObservableProperty]
+
+    private bool _privateRouteAllowLan = true;
+
+    [ObservableProperty]
+
+    private string _privateRouteTorVersionText = "Tor Expert Bundle";
+
+    [ObservableProperty]
+
+    private string _privateRouteTorDataDir = @"%LocalAppData%\GXBRIEL_VPN\tor";
+
+    public bool IsPrivateRouteBootstrapping => IsPrivateRouteMode && (PrivateRouteState is PrivateRouteState.Preparing or PrivateRouteState.SelectingEntryNode or PrivateRouteState.StartingVpn or PrivateRouteState.StartingTor or PrivateRouteState.TorBootstrapping or PrivateRouteState.VerifyingRoute or PrivateRouteState.Reconnecting);
+
+    partial void OnPrivateRouteAllowLanChanged(bool value)
+    {
+        _privateRouteOrchestrator?.SetAllowLan(value);
+        if (!_isLoadingPreferences) SaveCurrentPreferences();
+    }
 
     [ObservableProperty]
 
@@ -961,7 +1022,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
 
+    [NotifyPropertyChangedFor("HasDiagnosticWarnings")]
+
+    [NotifyPropertyChangedFor("HasDiagnosticFailures")]
+
     private PrivateRouteDiagnosticReport? _privateRouteDiagnosticsReport;
+
+    public bool HasDiagnosticWarnings => PrivateRouteDiagnosticsReport?.Warnings?.Count > 0;
+
+    public bool HasDiagnosticFailures => PrivateRouteDiagnosticsReport?.Failures?.Count > 0;
 
     [ObservableProperty]
 
@@ -986,14 +1055,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _selectedCountryCode = "";
 
     private bool _refreshingCountryChoices;
+    private bool _isRestoringCountrySelection;
+    private string _lastSelectedCountryCode = string.Empty;
 
-    public ObservableCollection<ProxyNodeItemViewModel> Nodes { get; } = new ObservableCollection<ProxyNodeItemViewModel>();
+    public BatchObservableCollection<ProxyNodeItemViewModel> Nodes { get; } = new BatchObservableCollection<ProxyNodeItemViewModel>();
 
-    public ObservableCollection<ProxyNodeItemViewModel> FilteredNodes { get; } = new ObservableCollection<ProxyNodeItemViewModel>();
+    public BatchObservableCollection<ProxyNodeItemViewModel> FilteredNodes { get; } = new BatchObservableCollection<ProxyNodeItemViewModel>();
 
     public ObservableCollection<SubscriptionItemViewModel> Subscriptions { get; } = new ObservableCollection<SubscriptionItemViewModel>();
 
-    public ObservableCollection<CorePackageItemViewModel> Cores { get; } = new ObservableCollection<CorePackageItemViewModel>();
+    public BatchObservableCollection<CorePackageItemViewModel> Cores { get; } = new BatchObservableCollection<CorePackageItemViewModel>();
 
     public ObservableCollection<int> InterfaceScaleOptions { get; } = new ObservableCollection<int>
 
@@ -1137,29 +1208,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-    public bool IsAnyActivityRunning
-
-    {
-
-        get
-
-        {
-
-            if (!IsBusy && !IsTesting && !IsSpeedTesting && !IsCoreMaintenanceRunning)
-
-            {
-
-                return IsUpdatingApp;
-
-            }
-
-
-
-            return true;
-
-        }
-
-    }
+    public bool IsAnyActivityRunning =>
+        IsBusy || IsTesting || IsSpeedTesting || IsCoreMaintenanceRunning || IsUpdatingApp || IsDiagnosticsRunning;
 
 
 
@@ -1787,80 +1837,59 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-    [RelayCommand]
+    private bool CanSetProtectionMode() => !IsBusy && !IsConnecting && !IsAnyTestingRunning
+        && !IsCoreMaintenanceRunning && !IsConnectionStartPending && !IsConnectionStopping;
 
+    [RelayCommand(CanExecute = nameof(CanSetProtectionMode))]
     public async Task SetProtectionModeAsync(string mode)
-
     {
+        if (string.IsNullOrWhiteSpace(mode) || !CanSetProtectionMode()) return;
 
-        bool wantPrivate = mode.Equals("PrivateRoute", StringComparison.OrdinalIgnoreCase) || mode.Equals("Private", StringComparison.OrdinalIgnoreCase) || mode.Contains("Private", StringComparison.OrdinalIgnoreCase);
+        var wantPrivate = mode.Equals("PrivateRoute", StringComparison.OrdinalIgnoreCase)
+            || mode.Equals("Private", StringComparison.OrdinalIgnoreCase)
+            || mode.Contains("Private", StringComparison.OrdinalIgnoreCase);
+        if (IsPrivateRouteMode == wantPrivate) return;
 
-        if (IsPrivateRouteMode == wantPrivate)
+        var wasActive = IsConnected || IsConnecting || IsKillSwitchActive
+            || (IsPrivateRouteMode && (IsPrivateRouteBlocked || PrivateRoutePrivacyLockActive))
+            || (_privateRouteOrchestrator?.CurrentStatus.State ?? PrivateRouteState.Disabled) != PrivateRouteState.Disabled;
+        IsBusy = true;
+        StatusMessage = wantPrivate
+            ? "Переключаемся на Private Route: останавливаем текущий VPN…"
+            : "Переключаемся на обычный VPN: останавливаем Private Route…";
 
+        try
         {
-
-            return;
-
-        }
-
-
-
-        if (IsConnected || IsConnecting)
-
-        {
-
-            if (!IsPrivateRouteMode)
-
+            if (wasActive)
             {
+                if ((IsPrivateRouteMode || (_privateRouteOrchestrator?.CurrentStatus.State ?? PrivateRouteState.Disabled) != PrivateRouteState.Disabled)
+                    && _privateRouteOrchestrator != null)
+                    await _privateRouteOrchestrator.StopAsync();
+                else if (_connectionCoordinator != null)
+                    await _connectionCoordinator.DisconnectAsync();
 
-                await _connectionCoordinator.DisconnectAsync();
-
+                _durationTimer?.Stop();
+                _durationTimer = null;
+                ConnectionDurationText = "00:00:00";
+                TrafficDownText = "0.0 КБ/с";
+                TrafficUpText = "0.0 КБ/с";
+                ResetTrafficGraph();
             }
 
-            else
-
-            {
-
-                await _privateRouteOrchestrator.StopAsync();
-
-            }
-
-
-
-            _durationTimer?.Stop();
-
-            _durationTimer = null;
-
-            ConnectionDurationText = "00:00:00";
-
-            TrafficDownText = "0.0 КБ/с";
-
-            TrafficUpText = "0.0 КБ/с";
-
-            ResetTrafficGraph();
-
+            IsPrivateRouteMode = wantPrivate;
+            var modeName = wantPrivate ? "Private Route (VPN → Tor)" : "обычный VPN";
+            StatusMessage = wasActive
+                ? $"Выбран режим {modeName}. Предыдущее соединение остановлено — нажмите кнопку подключения."
+                : $"Выбран режим {modeName}. Нажмите кнопку подключения, чтобы начать.";
         }
-
-
-
-        IsPrivateRouteMode = wantPrivate;
-
-        if (IsPrivateRouteMode)
-
+        catch (Exception ex)
         {
-
-            StatusMessage = "Выбран режим приватности: Tor поверх VPN (скрывает destination от оператора VPN).";
-
+            StatusMessage = $"Не удалось переключить режим: {ex.Message}";
         }
-
-        else
-
+        finally
         {
-
-            StatusMessage = "Выбран стандартный режим прямого VPN подключения.";
-
+            IsBusy = false;
         }
-
     }
 
 
@@ -2043,19 +2072,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                 ConnectionStateText = PrivateRouteStateText;
 
-                if (status.State == PrivateRouteState.Connected)
+                if (status.State is PrivateRouteState.Connected or PrivateRouteState.Degraded)
 
                 {
 
-                    ActiveNodeSummary = $"{status.EntryNodeDisplayName} → Tor Circuit → {status.TorExitIp} [{status.TorExitCountry}]";
+                    var exitIp = string.IsNullOrWhiteSpace(status.TorExitIp) ? "—" : status.TorExitIp;
+                    var exitCountry = string.IsNullOrWhiteSpace(status.TorExitCountry) ? "Tor Network" : status.TorExitCountry;
+                    ActiveNodeSummary = $"{status.EntryNodeDisplayName} → Tor Circuit → {exitIp} [{exitCountry}]";
 
                     ActiveProtocolText = $"TOR OVER {status.EntryProtocol}";
 
-                    ActiveLocationText = status.TorExitCountry ?? "Tor Network";
+                    ActiveLocationText = exitCountry;
 
                     ActiveCoreText = "sing-box + Tor Expert Bundle";
 
-                    StatusMessage = "Приватный маршрут активен. Назначение и DNS скрыты от владельца VPN.";
+                    StatusMessage = status.State == PrivateRouteState.Degraded
+                        ? "Private Route работает нестабильно. Проверяем устойчивость цепи Tor..."
+                        : (status.StatusMessage ?? "Приватный маршрут активен. Назначение и DNS скрыты от владельца VPN.");
 
                     EnsureTrafficTimerStarted(() => _trafficTelemetryProvider.GetLiveTrafficSnapshotAsync("sing-box", 17480, 17480));
 
@@ -2208,6 +2241,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         TorRuntimeManager torManager = new TorRuntimeManager();
 
+        TorRuntimeInfo torRuntimeInfo = torManager.GetRuntimeInfo();
+        PrivateRouteTorDataDir = torRuntimeInfo.DataDirectory ?? @"%LocalAppData%\GXBRIEL_VPN\tor";
+        PrivateRouteTorVersionText = torRuntimeInfo.IsAvailable && !string.IsNullOrWhiteSpace(torRuntimeInfo.Version)
+            ? $"Tor Expert Bundle {torRuntimeInfo.Version}"
+            : "Tor runtime не найден";
+
         PrivateRouteCompatibilityEvaluator compatibilityEvaluator = new PrivateRouteCompatibilityEvaluator();
 
         PrivateRouteConfigBuilder configBuilder = new PrivateRouteConfigBuilder();
@@ -2218,7 +2257,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         WindowsJobObjectFactory jobObjectFactory = new WindowsJobObjectFactory();
 
-        _privateRouteOrchestrator = new PrivateRouteOrchestrator(_repository, compatibilityEvaluator, configBuilder, torManager, privacyLockService, healthService, dnsLeakGuard, _packageManager, _portAllocator, _systemProxyManager, jobObjectFactory, options, NullLogger<PrivateRouteOrchestrator>.Instance);
+        _privateRouteOrchestrator = new PrivateRouteOrchestrator(_repository, compatibilityEvaluator, configBuilder, torManager, privacyLockService, healthService, dnsLeakGuard, _packageManager, _portAllocator, _systemProxyManager, jobObjectFactory, options, NullLogger<PrivateRouteOrchestrator>.Instance, _healthRepo);
 
         _privateRouteOrchestrator.StateChanged += OnPrivateRouteStateChanged;
 
@@ -2251,6 +2290,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         _durationTimer?.Stop();
         _durationTimer = null;
+        _periodicHealthTimer?.Stop();
+        _periodicHealthTimer = null;
         StopTrafficGraphAnimation();
 
         _testCts?.Cancel();
@@ -2418,6 +2459,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             CurrentPreferences.IsPrivateRouteMode = IsPrivateRouteMode;
 
+            CurrentPreferences.PrivateRouteAllowLan = PrivateRouteAllowLan;
+
             CurrentPreferences.KillSwitchEnabled = KillSwitchEnabled;
 
             CurrentPreferences.ConnectionMode = ConnectionMode;
@@ -2477,6 +2520,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             currentSettings.ExcludeDeadFromAuto = ExcludeDeadFromAuto;
 
             await _automationCoordinator.UpdateSettingsAsync(currentSettings);
+            _connectionCoordinator.ConfigureAutomationPolicy(_automationCoordinator.GetCurrentPolicy(), ExcludeDeadFromAuto);
 
         }
 
@@ -2646,6 +2690,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             IsPrivateRouteMode = CurrentPreferences.IsPrivateRouteMode;
 
+            PrivateRouteAllowLan = CurrentPreferences.PrivateRouteAllowLan;
+
+            _privateRouteOrchestrator?.SetAllowLan(PrivateRouteAllowLan);
+
+            _privateRouteOrchestrator?.SetCountryFilter(SelectedCountryCode);
+
             KillSwitchEnabled = CurrentPreferences.KillSwitchEnabled;
 
             _connectionCoordinator.SetKillSwitchEnabled(KillSwitchEnabled);
@@ -2695,10 +2745,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             RoutingProfile routingProfile = await _routingRepo.GetDefaultProfileAsync();
             ActiveRoutingPreset = routingProfile.Name;
             await ReloadCustomDomainRulesAsync(routingProfile.Id);
+            ReloadProfileApplications(routingProfile);
         }
         catch
         {
         }
+        RefreshGeoResourcesStatus();
 
         try
         {
@@ -2713,6 +2765,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             await _automationCoordinator.InitializeAsync();
+            _connectionCoordinator.ConfigureAutomationPolicy(_automationCoordinator.GetCurrentPolicy(), ExcludeDeadFromAuto);
+            StartPeriodicHealthTimer();
             await _subscriptionScheduler.StartAsync();
         }
         catch
@@ -3003,7 +3057,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void EnsureTrafficTimerStarted(Func<Task<TrafficSnapshot>> snapshotFactory)
     {
-        if (_durationTimer != null) return;
+        if (_durationTimer != null || _trafficTelemetryProvider == null) return;
         _connectedAt = DateTime.UtcNow;
         _trafficTelemetryProvider.ResetSession();
         var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TrafficPollInterval };
@@ -3045,7 +3099,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         _durationTimer = null;
 
-        _trafficTelemetryProvider.ResetSession();
+        _trafficTelemetryProvider?.ResetSession();
 
         TrafficDownText = "0.0 КБ/с";
 
@@ -3351,7 +3405,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-        var stopping = !startOnly && (IsConnected || IsConnecting || IsKillSwitchActive);
+        var stopping = !startOnly && (IsConnected || IsConnecting || IsKillSwitchActive || (IsPrivateRouteMode && (IsPrivateRouteBlocked || PrivateRoutePrivacyLockActive)));
         var privateRoute = IsPrivateRouteMode;
         using var attemptCts = new CancellationTokenSource();
         IsBusy = true;
@@ -3402,6 +3456,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                 StatusMessage = "Запуск Private Route (Tor over VPN)...";
 
+                _privateRouteOrchestrator.SetCountryFilter(SelectedCountryCode);
                 string entryNodeId = SelectedNode?.Id;
 
                 await _privateRouteOrchestrator.StartAsync(entryNodeId, attemptCts.Token);
@@ -3558,6 +3613,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
 
                     StatusMessage = "Для режима «Только приложения» сначала включите TUN в настройках подключения.";
+                    ShowToast("Требуется режим TUN", StatusMessage, NotificationSeverity.Warning);
 
                     return;
 
@@ -3570,6 +3626,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 IsExplainResultVisible = false;
 
                 await ReloadCustomDomainRulesAsync(targetProfile.Id);
+                ReloadProfileApplications(targetProfile);
 
                 await _connectionCoordinator.SetRoutingProfileAsync(targetProfile.Id);
 
@@ -3931,15 +3988,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             {
 
-                FilteredNodes.Clear();
-
-                foreach (ProxyNodeItemViewModel item in list)
-
-                {
-
-                    FilteredNodes.Add(item);
-
-                }
+            FilteredNodes.ReplaceAll(list);
 
             }
 
@@ -4178,6 +4227,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
 
             StatusMessage = "Сначала выберите «Умный режим» или «Весь трафик»: режим приложений требует TUN.";
+            ShowToast("Активен режим приложений", StatusMessage, NotificationSeverity.Warning);
 
             return;
 
@@ -4190,6 +4240,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
 
             StatusMessage = "Для режима TUN требуются права администратора Windows.";
+            ShowToast("Нужны права администратора", "Перезапустите GXBRIEL VPN от имени администратора для использования TUN-адаптера.", NotificationSeverity.Warning);
 
             return;
 
@@ -4435,72 +4486,60 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     {
 
-        if (node == null || IsBusy)
-
+        if (node == null || IsBusy || IsAnyTestingRunning || IsConnectionStartPending || IsConnectionStopping)
         {
-
             return;
-
         }
 
-
-
-        IsBusy = true;
-
-        StatusMessage = "Подключение к " + node.DisplayName + "...";
-
+        CancellationTokenSource? cts = null;
         try
-
         {
+            IsBusy = true;
+            IsConnectionStartPending = true;
+            cts = new CancellationTokenSource();
+            CancellationTokenSource? oldCts = Interlocked.Exchange(ref _connectionAttemptCts, cts);
+            try { oldCts?.Cancel(); } catch { }
+            oldCts?.Dispose();
+            CancellationToken token = cts.Token;
+
+            StatusMessage = "Подключение к " + node.DisplayName + "...";
 
             if (IsPrivateRouteMode)
-
             {
-
                 StatusMessage = "Запуск Private Route через " + node.DisplayName + "...";
-
-                await _privateRouteOrchestrator.StartAsync(node.Id);
-
+                await _privateRouteOrchestrator.StartAsync(node.Id, token);
                 CurrentScreen = "Home";
-
             }
-
-            else if (await _connectionCoordinator.ConnectNodeAsync(node.Id))
-
+            else if (await _connectionCoordinator.ConnectNodeAsync(node.Id, token))
             {
-
                 StatusMessage = _connectionCoordinator.CurrentStatus.StatusDetails ?? "Проверяем соединение...";
-
                 CurrentScreen = "Home";
-
             }
-
             else
-
             {
-
                 string statusDetails = _connectionCoordinator.CurrentStatus.StatusDetails;
-
-                StatusMessage = ((!string.IsNullOrWhiteSpace(statusDetails)) ? ("Не удалось подключиться к " + node.DisplayName + ": " + statusDetails) : ("Не удалось подключиться к " + node.DisplayName + "."));
-
+                StatusMessage = ((!string.IsNullOrWhiteSpace(statusDetails))
+                    ? ("Не удалось подключиться к " + node.DisplayName + ": " + statusDetails)
+                    : ("Не удалось подключиться к " + node.DisplayName + "."));
             }
-
         }
-
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "Подключение отменено.";
+        }
         catch (Exception ex)
-
         {
-
             StatusMessage = "Ошибка подключения к " + node.DisplayName + ": " + ex.Message;
-
         }
-
         finally
-
         {
-
+            if (ReferenceEquals(_connectionAttemptCts, cts))
+            {
+                _connectionAttemptCts = null;
+            }
+            cts?.Dispose();
+            IsConnectionStartPending = false;
             IsBusy = false;
-
         }
 
     }
@@ -4655,6 +4694,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
 
         }
+
+        bool uiRefreshedInTry = false;
 
 
 
@@ -4874,6 +4915,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                 });
 
+                uiRefreshedInTry = true;
                 StatusMessage = $"Проверка завершена: {HealthyNodesCount} доступно, {QuarantinedNodesCount} недоступно. Карантин: +{lifecycle.Quarantined}, снято {lifecycle.Cleared}{((purged > 0) ? $", удалено {purged}" : "")}.";
 
                 goto end_IL_00ee;
@@ -4900,6 +4942,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                 });
 
+                uiRefreshedInTry = true;
                 StatusMessage = "Проверка остановлена.";
 
                 goto end_IL_00ee;
@@ -4972,19 +5015,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-            RecalculateNodeCounts();
-
-            ApplyNodeFilters();
+            if (!uiRefreshedInTry)
+            {
+                RecalculateNodeCounts();
+                ApplyNodeFilters();
+            }
 
             _testCts?.Dispose();
-
             _testCts = null;
-
         }
-
     }
-
-
 
     [RelayCommand]
 
@@ -5079,6 +5119,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ConcurrentDictionary<string, NodeProbeResult> probeResults = new ConcurrentDictionary<string, NodeProbeResult>();
 
         bool samplesPersisted = false;
+        bool uiRefreshedInTry = false;
+        ConcurrentBag<Task> pingUiUpdates = new();
 
         try
 
@@ -5163,7 +5205,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var domainNodes = list2.Select(n => n.DomainNode).ToList();
 
             ConcurrentDictionary<string, byte> completedNodes = new ConcurrentDictionary<string, byte>();
-
             await _probeExecutor.ProbeNodesBatchAsync(domainNodes, options, (string nodeId, NodeProbeResult probeResult) =>
 
             {
@@ -5206,7 +5247,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-                    _ = DispatchToUiAsync(() =>
+                    pingUiUpdates.Add(DispatchToUiAsync(() =>
 
                     {
 
@@ -5270,13 +5311,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                         }
 
-                    });
+                    }));
 
                 }
 
             }, _testCts.Token);
 
-
+            await Task.WhenAll(pingUiUpdates);
 
             samplesPersisted = true;
 
@@ -5443,18 +5484,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
             await DispatchToUiAsync(() =>
-
             {
-
                 RecalculateNodeCounts();
-
                 RebuildCountryChoices();
-
                 ApplyNodeFilters();
-
             });
-
-
+            uiRefreshedInTry = true;
 
             StatusMessage = $"Комплексный тест завершён: {HealthyNodesCount} доступно ({speedMeasured} со скоростью, {QuarantinedNodesCount} недоступно). Карантин: +{lifecycle.Quarantined}, снято {lifecycle.Cleared}{((purged > 0) ? $", удалено {purged}" : "")}.";
 
@@ -5477,6 +5512,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 ApplyNodeFilters();
 
             });
+            uiRefreshedInTry = true;
 
             StatusMessage = "Комплексный тест остановлен пользователем.";
 
@@ -5538,19 +5574,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-            RecalculateNodeCounts();
-
-            ApplyNodeFilters();
+            if (!uiRefreshedInTry)
+            {
+                RecalculateNodeCounts();
+                ApplyNodeFilters();
+            }
 
             _testCts?.Dispose();
-
             _testCts = null;
-
         }
-
     }
-
-
 
     [RelayCommand]
 
@@ -5847,21 +5880,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
             if (!string.IsNullOrWhiteSpace(text))
-
             {
-
-                Clipboard.SetText(text);
-
+                if (!TrySetClipboardText(text))
+                {
+                    StatusMessage = "Не удалось получить доступ к буферу обмена. Повторите попытку.";
+                    return;
+                }
                 StatusMessage = "Ссылка '" + nodeItem.DisplayName + "' скопирована в буфер обмена.";
-
                 return;
-
             }
 
-
-
-            Clipboard.SetText(nodeItem.Endpoint);
-
+            if (!TrySetClipboardText(nodeItem.Endpoint))
+            {
+                StatusMessage = "Не удалось получить доступ к буферу обмена. Повторите попытку.";
+                return;
+            }
             StatusMessage = $"Адрес '{nodeItem.DisplayName}' ({nodeItem.Endpoint}) скопирован.";
 
         }
@@ -5981,6 +6014,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         IsSpeedTesting = true;
         StatusMessage = "Запуск тестирования скорости серверов...";
+        bool uiRefreshedInTry = false;
         try
         {
             if (workingNodes.Count == 0)
@@ -5999,6 +6033,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 MaxDegreeOfParallelism = 4,
                 CancellationToken = _testCts.Token
             };
+            ConcurrentBag<Task> speedDbWrites = new();
 
             await Parallel.ForEachAsync(workingNodes, parallelOptions, async (node, ct) =>
             {
@@ -6015,7 +6050,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                         node.QualityStatus = ProxyNodeItemViewModel.CalculateQualityStatus(node.LatencyVal, speedMbps, DateTime.UtcNow);
                         node.FailureReason = "—";
                         Interlocked.Increment(ref measured);
-                        _ = SaveMeasuredSpeedAsync(node.Id, speedMbps);
+                        speedDbWrites.Add(SaveMeasuredSpeedAsync(node.Id, speedMbps));
                     }
                     else
                     {
@@ -6034,8 +6069,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 });
             });
 
+            await Task.WhenAll(speedDbWrites);
             int unmeasured = workingNodes.Count - measured;
             StatusMessage = $"Тест скорости завершён: {measured} измерено, {unmeasured} без результата ({failed} ошибок теста).";
+            uiRefreshedInTry = false;
         }
         catch (OperationCanceledException)
         {
@@ -6062,9 +6099,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             TestProgressText = string.Empty;
-            RecalculateNodeCounts();
-            RebuildCountryChoices();
-            ApplyNodeFilters();
+            if (!uiRefreshedInTry)
+            {
+                RecalculateNodeCounts();
+                RebuildCountryChoices();
+                ApplyNodeFilters();
+            }
         }
     }
 
@@ -7358,7 +7398,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         {
 
-            await ImportTextAsync(Clipboard.GetText());
+            if (!TryGetClipboardText(out string clipboardText))
+            {
+                StatusMessage = "Буфер обмена занят другим приложением. Повторите попытку.";
+                return;
+            }
+            await ImportTextAsync(clipboardText);
 
         }
 
@@ -7638,13 +7683,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
+            var allDbNodes = (await _repository.GetAllNodesAsync()).ToDictionary(n => n.Id, StringComparer.Ordinal);
             List<object> exportNodes = new List<object>();
 
             foreach (ProxyNodeItemViewModel item in targetNodes)
-
             {
-
-                ProxyNode proxyNode = (await _repository.GetNodeByIdAsync(item.Id)) ?? item.DomainNode;
+                ProxyNode proxyNode = allDbNodes.TryGetValue(item.Id, out var found) ? found : item.DomainNode;
 
                 exportNodes.Add(new { protocol = proxyNode.Protocol.ToString(), displayName = proxyNode.DisplayName, remark = proxyNode.Remark, customRemark = proxyNode.CustomRemark, address = proxyNode.Address, port = proxyNode.Port, userId = proxyNode.UserId, password = proxyNode.Password, security = proxyNode.Security.ToString(), flow = proxyNode.Flow, transport = proxyNode.Transport.ToString(), host = proxyNode.Host, sni = proxyNode.Sni, fingerprintTls = proxyNode.FingerprintTls, publicKey = proxyNode.PublicKey, shortId = proxyNode.ShortId, spiderX = proxyNode.SpiderX, path = proxyNode.Path, serviceName = proxyNode.ServiceName, alpn = proxyNode.Alpn, alterId = proxyNode.AlterId, ssMethod = proxyNode.SsMethod, plugin = proxyNode.Plugin, pluginOpts = proxyNode.PluginOpts, obfsType = proxyNode.ObfsType, obfsPassword = proxyNode.ObfsPassword, headerType = proxyNode.HeaderType, congestionControl = proxyNode.CongestionControl, udpRelayMode = proxyNode.UdpRelayMode, insecure = proxyNode.Insecure, ports = proxyNode.Ports, hopInterval = proxyNode.HopInterval, upMbps = proxyNode.UpMbps, downMbps = proxyNode.DownMbps, countryCode = proxyNode.CountryCode, sourceUri = proxyNode.SourceUri, isFavorite = proxyNode.IsFavorite, isExcluded = proxyNode.IsExcluded });
 
@@ -7824,6 +7868,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     {
 
+        if (IsBusy || IsAnyTestingRunning)
+        {
+            return;
+        }
+
         IsBusy = true;
 
         StatusMessage = "Синхронизация всех подписок из источников...";
@@ -7881,12 +7930,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     {
 
-        if (item == null)
+        if (item == null || IsBusy || IsAnyTestingRunning)
         {
             return;
         }
-
-
 
         try
 
@@ -7930,7 +7977,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     {
 
-        if (item == null)
+        if (item == null || IsBusy || IsAnyTestingRunning)
         {
             return;
         }
@@ -8005,219 +8052,347 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-    private async Task ReloadCustomDomainRulesAsync(string profileId)
-
+    private void ReloadProfileApplications(RoutingProfile profile)
     {
-
-        var rules = await _routingRepo.GetRulesByProfileIdAsync(profileId);
-
-        CustomDomainRules.Clear();
-
-        foreach (var rule in rules.Where(r => r.IsUserCustom || r.Description?.StartsWith("Custom ") == true))
-
-            CustomDomainRules.Add(new CustomDomainRuleItem(rule.Id, rule.MatchValue,
-
-                rule.Target == RoutingTarget.Proxy ? "Через VPN" : "Напрямую"));
-
+        ProfileApplications.Clear();
+        foreach (var app in profile.Applications.OrderBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase))
+        {
+            ProfileApplications.Add(app);
+        }
     }
 
-
+    private void RefreshGeoResourcesStatus()
+    {
+        try
+        {
+            var geoIp = _routingResourceProvider.IsGeoIpAvailable();
+            var geoSite = _routingResourceProvider.IsGeoSiteAvailable();
+            var mmdb = _routingResourceProvider.IsMmdbAvailable();
+            int ready = (geoIp ? 1 : 0) + (geoSite ? 1 : 0) + (mmdb ? 1 : 0);
+            GeoResourcesStatusText = ready == 3
+                ? "Geo-базы: все готовы (GeoIP · GeoSite · Country.mmdb)"
+                : ready == 0
+                    ? "Geo-базы: не загружены (используются встроенные домены и удалённые правила)"
+                    : $"Geo-базы: {ready}/3 установлены (GeoIP: {(geoIp ? "✓" : "✕")} · GeoSite: {(geoSite ? "✓" : "✕")} · MMDB: {(mmdb ? "✓" : "✕")})";
+        }
+        catch
+        {
+            GeoResourcesStatusText = "Geo-базы: статус недоступен";
+        }
+    }
 
     [RelayCommand]
-
-    public async Task ExplainRouteAsync()
-
+    public async Task LoadDiscoveredAppsAsync()
     {
-
-        if (string.IsNullOrWhiteSpace(ExplainDomainInput))
-
+        if (IsLoadingApps) return;
+        IsLoadingApps = true;
+        AppRoutingFeedback = "Поиск запущенных и установленных приложений...";
+        try
         {
+            var runningTask = _appDiscoveryService.GetRunningApplicationsAsync();
+            var wellKnownTask = _appDiscoveryService.GetWellKnownApplicationsAsync();
+            await Task.WhenAll(runningTask, wellKnownTask);
 
+            var combined = runningTask.Result
+                .Concat(wellKnownTask.Result)
+                .GroupBy(a => a.ExecutableName, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderByDescending(a => a.IsRunning)
+                .ThenBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            AvailableApps.Clear();
+            foreach (var app in combined) AvailableApps.Add(app);
+            if (SelectedDiscoveredApp == null && AvailableApps.Count > 0)
+            {
+                SelectedDiscoveredApp = AvailableApps[0];
+            }
+            AppRoutingFeedback = $"Найдено приложений: {AvailableApps.Count}.";
+        }
+        catch (Exception ex)
+        {
+            AppRoutingFeedback = "Ошибка поиска приложений: " + ex.Message;
+        }
+        finally
+        {
+            IsLoadingApps = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task AddProfileApplicationAsync()
+    {
+        string rawName = !string.IsNullOrWhiteSpace(CustomAppExecutableInput)
+            ? CustomAppExecutableInput.Trim()
+            : SelectedDiscoveredApp?.ExecutableName ?? string.Empty;
+
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            AppRoutingFeedback = "Выберите приложение из списка или введите имя .exe (например, discord.exe).";
             return;
-
         }
 
-
-
-        if (!RoutingDomainInput.TryNormalize(ExplainDomainInput, out var domain))
-
-        {
-
-            ExplainTargetText = "Некорректный домен";
-
-            ExplainReasonText = "Введите домен без https://, пути и порта, например youtube.com.";
-
-            IsExplainResultVisible = true;
-
-            return;
-
-        }
+        var exeName = Path.GetFileName(rawName);
+        if (!exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) exeName += ".exe";
+        var displayName = !string.IsNullOrWhiteSpace(CustomAppExecutableInput)
+            ? Path.GetFileNameWithoutExtension(exeName)
+            : (SelectedDiscoveredApp?.DisplayName ?? Path.GetFileNameWithoutExtension(exeName));
 
         try
-
         {
+            var profile = await _routingRepo.GetDefaultProfileAsync();
+            var target = string.Equals(CustomAppTarget, "Direct", StringComparison.OrdinalIgnoreCase)
+                ? RoutingTarget.Direct
+                : RoutingTarget.Proxy;
 
-            RoutingProfile profile = await _routingRepo.GetDefaultProfileAsync();
-
-            RoutingExplainResult routingExplainResult = _routingDecisionEngine.ExplainRoute(domain, null, profile);
-
-            ExplainTargetText = routingExplainResult.Decision.Target switch
-
+            var existing = profile.Applications.FirstOrDefault(a =>
+                string.Equals(a.ExecutableName, exeName, StringComparison.OrdinalIgnoreCase));
+            var appRule = new RoutingApplication
             {
-
-                RoutingTarget.Direct => "НАПРЯМУЮ (Direct)",
-
-                RoutingTarget.Proxy => "ЧЕРЕЗ VPN (Proxy)",
-
-                RoutingTarget.Block => "ЗАБЛОКИРОВАНО (Block)",
-
-                _ => routingExplainResult.Decision.Target.ToString().ToUpperInvariant(),
-
+                Id = existing?.Id ?? Guid.NewGuid().ToString("N")[..12],
+                ProfileId = profile.Id,
+                DisplayName = displayName,
+                ExecutableName = exeName,
+                ExecutablePath = SelectedDiscoveredApp?.ExecutablePath,
+                Target = target,
+                IsEnabled = true
             };
 
-            ExplainReasonText = routingExplainResult.Decision.Reason;
-
-            IsExplainResultVisible = true;
-
+            await _routingRepo.SaveApplicationAsync(appRule);
+            profile.Applications.RemoveAll(a => a.Id == appRule.Id);
+            profile.Applications.Add(appRule);
+            ReloadProfileApplications(profile);
+            CustomAppExecutableInput = string.Empty;
+            AppRoutingFeedback = $"✓ Приложение '{exeName}' добавлено ({(target == RoutingTarget.Proxy ? "через VPN" : "напрямую")}).";
+            if (IsConnected && ConnectionMode == ConnectionMode.Tun)
+            {
+                await _connectionCoordinator.SetRoutingProfileAsync(profile.Id);
+            }
         }
-
         catch (Exception ex)
-
         {
-
-            ExplainTargetText = "Ошибка";
-
-            ExplainReasonText = ex.Message;
-
-            IsExplainResultVisible = true;
-
+            AppRoutingFeedback = "Ошибка добавления приложения: " + ex.Message;
         }
-
     }
 
-
+    [RelayCommand]
+    public async Task ToggleProfileApplicationAsync(RoutingApplication? app)
+    {
+        if (app == null) return;
+        try
+        {
+            app.IsEnabled = !app.IsEnabled;
+            await _routingRepo.SaveApplicationAsync(app);
+            var profile = await _routingRepo.GetDefaultProfileAsync();
+            ReloadProfileApplications(profile);
+            AppRoutingFeedback = $"Приложение '{app.ExecutableName}': {(app.IsEnabled ? "включено" : "отключено")}.";
+            if (IsConnected && ConnectionMode == ConnectionMode.Tun)
+            {
+                await _connectionCoordinator.SetRoutingProfileAsync(profile.Id);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppRoutingFeedback = "Ошибка обновления приложения: " + ex.Message;
+        }
+    }
 
     [RelayCommand]
-
-    public async Task AddCustomDomainRuleAsync()
-
+    public async Task RemoveProfileApplicationAsync(RoutingApplication? app)
     {
-
-        if (!RoutingDomainInput.TryNormalize(CustomDomainInput, out var domain))
-
+        if (app == null) return;
+        try
         {
+            await _routingRepo.DeleteApplicationAsync(app.Id);
+            var profile = await _routingRepo.GetDefaultProfileAsync();
+            profile.Applications.RemoveAll(a => a.Id == app.Id);
+            ReloadProfileApplications(profile);
+            AppRoutingFeedback = $"Приложение '{app.ExecutableName}' удалено.";
+            if (IsConnected && ConnectionMode == ConnectionMode.Tun)
+            {
+                await _connectionCoordinator.SetRoutingProfileAsync(profile.Id);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppRoutingFeedback = "Ошибка удаления приложения: " + ex.Message;
+        }
+    }
 
-            CustomDomainFeedback = "Введите домен без https://, пути и порта (например, site.com).";
+    private async Task ReloadCustomDomainRulesAsync(string profileId)
+    {
+        var rules = await _routingRepo.GetRulesByProfileIdAsync(profileId);
+        CustomDomainRules.Clear();
+        foreach (var rule in rules.Where(r => r.IsUserCustom || r.Description?.StartsWith("Custom ") == true))
+        {
+            var label = rule.Target switch
+            {
+                RoutingTarget.Proxy => "Через VPN",
+                RoutingTarget.Block => "Блокировать",
+                _ => "Напрямую"
+            };
+            CustomDomainRules.Add(new CustomDomainRuleItem(rule.Id, rule.MatchValue, label));
+        }
+    }
 
+    [RelayCommand]
+    public async Task ExplainRouteAsync()
+    {
+        if (string.IsNullOrWhiteSpace(ExplainDomainInput))
+        {
             return;
-
         }
 
-
+        if (!RoutingDomainInput.TryNormalizeExplainTarget(ExplainDomainInput, out var normalizedTarget))
+        {
+            ExplainIsError = true;
+            ExplainHasQuickDomain = false;
+            _lastExplainedDomain = string.Empty;
+            ExplainTargetText = "Некорректный адрес";
+            ExplainReasonText = "Введите домен (youtube.com), URL (https://site.com) или IP (192.168.1.1).";
+            ExplainStepsText = string.Empty;
+            IsExplainResultVisible = true;
+            return;
+        }
 
         try
-
         {
+            RoutingProfile profile = await _routingRepo.GetDefaultProfileAsync();
+            var proc = string.IsNullOrWhiteSpace(ExplainProcessInput) ? null : ExplainProcessInput.Trim();
+            RoutingExplainResult routingExplainResult = _routingDecisionEngine.ExplainRoute(normalizedTarget, proc, profile);
+            ExplainIsError = false;
+            ExplainTargetText = routingExplainResult.Decision.Target switch
+            {
+                RoutingTarget.Direct => "НАПРЯМУЮ (Direct)",
+                RoutingTarget.Proxy => "ЧЕРЕЗ VPN (Proxy)",
+                RoutingTarget.Block => "ЗАБЛОКИРОВАНО (Block)",
+                _ => routingExplainResult.Decision.Target.ToString().ToUpperInvariant(),
+            };
+            ExplainReasonText = routingExplainResult.Decision.Reason;
+            ExplainStepsText = string.Join(Environment.NewLine, routingExplainResult.EvaluationSteps);
+            var hostCandidate = normalizedTarget.Split(':')[0];
+            if (RoutingDomainInput.TryNormalize(hostCandidate, out var quickDomain))
+            {
+                _lastExplainedDomain = quickDomain;
+                ExplainHasQuickDomain = true;
+            }
+            else
+            {
+                _lastExplainedDomain = string.Empty;
+                ExplainHasQuickDomain = false;
+            }
+            IsExplainResultVisible = true;
+        }
+        catch (Exception ex)
+        {
+            ExplainIsError = true;
+            ExplainHasQuickDomain = false;
+            ExplainTargetText = "Ошибка";
+            ExplainReasonText = ex.Message;
+            ExplainStepsText = string.Empty;
+            IsExplainResultVisible = true;
+        }
+    }
 
+    [RelayCommand]
+    public async Task QuickAddExplainedDomainAsync(string target)
+    {
+        if (string.IsNullOrWhiteSpace(_lastExplainedDomain)) return;
+        CustomDomainInput = _lastExplainedDomain;
+        CustomDomainTarget = target;
+        await AddCustomDomainRuleAsync();
+    }
+
+    [RelayCommand]
+    public async Task AddCustomDomainRuleAsync()
+    {
+        string rawInput = CustomDomainInput?.Trim() ?? string.Empty;
+        if (!RoutingDomainInput.TryNormalize(rawInput, out var domain))
+        {
+            if (Uri.TryCreate(rawInput, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host)
+                && (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+                && RoutingDomainInput.TryNormalize(uri.Host, out var cleanedHost))
+            {
+                domain = cleanedHost;
+                CustomDomainInput = cleanedHost;
+            }
+            else
+            {
+                CustomDomainIsError = true;
+                CustomDomainFeedback = "Введите домен без пути и порта (например, site.com).";
+                return;
+            }
+        }
+
+        try
+        {
             RoutingProfile routingProfile = await _routingRepo.GetDefaultProfileAsync();
-
             var rules = await _routingRepo.GetRulesByProfileIdAsync(routingProfile.Id);
-
             var existing = rules.FirstOrDefault(r => r.IsUserCustom && r.MatchType == RoutingMatchType.DomainSuffix
-
                 && string.Equals(r.MatchValue, domain, StringComparison.OrdinalIgnoreCase));
-
-            RoutingTarget target = ((!string.Equals(CustomDomainTarget, "Direct", StringComparison.OrdinalIgnoreCase)) ? RoutingTarget.Proxy : RoutingTarget.Direct);
+            RoutingTarget target = CustomDomainTarget?.Trim() switch
+            {
+                var t when string.Equals(t, "Direct", StringComparison.OrdinalIgnoreCase) => RoutingTarget.Direct,
+                var t when string.Equals(t, "Block", StringComparison.OrdinalIgnoreCase) => RoutingTarget.Block,
+                _ => RoutingTarget.Proxy
+            };
 
             RoutingRule newRule = new RoutingRule
-
             {
-
                 Id = existing?.Id ?? Guid.NewGuid().ToString("N")[..12],
-
                 ProfileId = routingProfile.Id,
-
                 Description = "Custom " + domain,
-
                 MatchType = RoutingMatchType.DomainSuffix,
-
                 MatchValue = domain,
-
                 Target = target,
-
                 Priority = 900,
-
                 IsEnabled = true,
-
                 IsUserCustom = true
-
             };
-
             await _routingRepo.SaveRuleAsync(newRule);
-
             await ReloadCustomDomainRulesAsync(routingProfile.Id);
-
             IsExplainResultVisible = false;
-
             await _connectionCoordinator.SetRoutingProfileAsync(routingProfile.Id);
-
             CustomDomainInput = string.Empty;
-
-            CustomDomainFeedback = $"✓ Домен '{domain}' добавлен ({((target == RoutingTarget.Proxy) ? "через VPN" : "напрямую")}).";
-
+            CustomDomainIsError = false;
+            var targetLabel = target switch
+            {
+                RoutingTarget.Proxy => "через VPN",
+                RoutingTarget.Block => "блокировка",
+                _ => "напрямую"
+            };
+            CustomDomainFeedback = $"✓ Домен '{domain}' добавлен ({targetLabel}).";
         }
-
         catch (Exception ex)
-
         {
-
+            CustomDomainIsError = true;
             CustomDomainFeedback = "Ошибка добавления: " + ex.Message;
-
         }
-
     }
 
-
-
     [RelayCommand]
-
     public async Task RemoveCustomDomainRuleAsync(CustomDomainRuleItem? item)
-
     {
-
         if (item == null)
         {
             return;
         }
 
-
-
         try
-
         {
-
             await _routingRepo.DeleteRuleAsync(item.RuleId);
-
             var profile = await _routingRepo.GetDefaultProfileAsync();
-
             await ReloadCustomDomainRulesAsync(profile.Id);
-
             IsExplainResultVisible = false;
-
             await _connectionCoordinator.SetRoutingProfileAsync(profile.Id);
-
+            CustomDomainIsError = false;
             CustomDomainFeedback = "Правило для '" + item.Domain + "' удалено.";
-
         }
-
         catch (Exception ex)
-
         {
-
+            CustomDomainIsError = true;
             CustomDomainFeedback = "Ошибка удаления: " + ex.Message;
-
         }
-
     }
 
 
@@ -8234,26 +8409,51 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         {
 
-            AutomationPreset preset2 = ((preset.Contains("Latency", StringComparison.OrdinalIgnoreCase) || preset.Contains("Низк", StringComparison.OrdinalIgnoreCase)) ? AutomationPreset.LowestLatency : ((preset.Contains("Stability", StringComparison.OrdinalIgnoreCase) || preset.Contains("Стабильн", StringComparison.OrdinalIgnoreCase)) ? AutomationPreset.MaximumStability : ((preset.Contains("Manual", StringComparison.OrdinalIgnoreCase) || preset.Contains("Ручн", StringComparison.OrdinalIgnoreCase)) ? AutomationPreset.Manual : AutomationPreset.Balanced)));
+            AutomationPreset preset2 = ((preset.Contains("Latency", StringComparison.OrdinalIgnoreCase) || preset.Contains("Низк", StringComparison.OrdinalIgnoreCase) || preset.Contains("пинг", StringComparison.OrdinalIgnoreCase))
+                ? AutomationPreset.LowestLatency
+                : ((preset.Contains("Stability", StringComparison.OrdinalIgnoreCase) || preset.Contains("Стабильн", StringComparison.OrdinalIgnoreCase))
+                    ? AutomationPreset.MaximumStability
+                    : ((preset.Contains("Manual", StringComparison.OrdinalIgnoreCase) || preset.Contains("Ручн", StringComparison.OrdinalIgnoreCase))
+                        ? AutomationPreset.Manual
+                        : AutomationPreset.Balanced)));
 
             AutomationSettings currentSettings = _automationCoordinator.GetCurrentSettings();
 
             currentSettings.Preset = preset2;
 
             await _automationCoordinator.UpdateSettingsAsync(currentSettings);
+            _connectionCoordinator.ConfigureAutomationPolicy(_automationCoordinator.GetCurrentPolicy(), ExcludeDeadFromAuto);
 
             StatusMessage = "Выбран профиль автоматизации: " + preset;
-
         }
-
         catch (Exception ex)
-
         {
-
             StatusMessage = "Ошибка смены профиля автоматизации: " + ex.Message;
-
         }
+    }
 
+    private void StartPeriodicHealthTimer()
+    {
+        if (_disposed || _periodicHealthTimer != null) return;
+        if (System.Windows.Application.Current?.Dispatcher == null) return;
+
+        _periodicHealthTimer = new DispatcherTimer(DispatcherPriority.Background, System.Windows.Application.Current.Dispatcher)
+        {
+            Interval = TimeSpan.FromMinutes(15)
+        };
+        _periodicHealthTimer.Tick += async (_, _) =>
+        {
+            if (_disposed || IsExiting || !BackgroundHealthEnabled || IsAnyActivityRunning || IsConnecting)
+            {
+                return;
+            }
+            try
+            {
+                await Task.Run(() => _automationCoordinator.RunPeriodicHealthAsync(_disposeCts.Token)).ConfigureAwait(false);
+            }
+            catch { }
+        };
+        _periodicHealthTimer.Start();
     }
 
 
@@ -8411,6 +8611,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             HousekeepingExecutionResult housekeepingExecutionResult = await _housekeepingService.ExecuteHousekeepingAsync();
 
             HousekeepingPreviewText = $"Очистка успешно выполнена!\n• Удалено узлов: {housekeepingExecutionResult.DeletedNodesCount}\n• Удалено замеров здоровья: {housekeepingExecutionResult.DeletedSamplesCount}\n• Удалено событий: {housekeepingExecutionResult.DeletedEventsCount}\n• Удалено временных файлов: {housekeepingExecutionResult.DeletedTempDirsCount}\n• Удалено старых логов: {housekeepingExecutionResult.DeletedLogsCount}.";
+            IsHousekeepingPreviewVisible = true;
 
             StatusMessage = "Фоновая очистка базы данных завершена.";
 
@@ -8454,16 +8655,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             string baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
 
-            string[] targetDirs = new string[3]
-
+            string[] targetDirs = new string[]
             {
-
                 Path.Combine(baseDirectory, "assets"),
-
                 Path.Combine(baseDirectory, "runtime", "assets"),
-
+                Path.Combine(baseDirectory, "runtime", "resources"),
                 Path.Combine(baseDirectory, "runtime")
-
             };
 
             string[] array = targetDirs;
@@ -8559,6 +8756,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
             StatusMessage = ((success > 0) ? $"Базы геоданных успешно обновлены ({success}/{files.Length} файлов)." : "Не удалось загрузить базы геоданных (проверьте подключение к интернету).");
+            RefreshGeoResourcesStatus();
 
         }
 
@@ -8747,12 +8945,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (!SaveCurrentPreferences()) return;
 
             RoutingProfile routingProfile = await _routingRepo.GetDefaultProfileAsync();
-
             if (routingProfile != null)
             {
                 routingProfile.DnsSettings.DirectDnsServer = ExtractCleanDnsAddress(DirectDnsText, "77.88.8.8");
                 routingProfile.DnsSettings.ProxyDnsServer = ExtractCleanDnsAddress(ProxyDnsText, "https://1.1.1.1/dns-query");
                 await _routingRepo.SaveProfileAsync(routingProfile);
+                if (IsConnected)
+                {
+                    await _connectionCoordinator.SetRoutingProfileAsync(routingProfile.Id);
+                }
             }
 
 
@@ -8969,13 +9170,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
+            var allDbNodes = (await _repository.GetAllNodesAsync()).ToDictionary(n => n.Id, StringComparer.Ordinal);
             List<string> links = new List<string>();
 
             foreach (ProxyNodeItemViewModel item in list2)
-
             {
-
-                ProxyNode proxyNode = await _repository.GetNodeByIdAsync(item.Id);
+                ProxyNode proxyNode = allDbNodes.TryGetValue(item.Id, out var found) ? found : item.DomainNode;
 
                 string text = proxyNode?.SourceUri;
 
@@ -9037,7 +9237,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-            Clipboard.SetText(string.Join(Environment.NewLine, links));
+            if (!TrySetClipboardText(string.Join(Environment.NewLine, links)))
+            {
+                StatusMessage = "Не удалось получить доступ к буферу обмена. Повторите попытку.";
+                return;
+            }
 
             StatusMessage = $"✓ Скопировано {links.Count} ссылок на серверы для отправки друзьям!";
 
@@ -9055,19 +9259,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRunEmergencyReset))]
 
     public async Task EmergencyNetworkResetAsync()
 
     {
 
-        _ = 1;
+        if (IsBusy)
+        {
+            return;
+        }
 
+        IsBusy = true;
         try
 
         {
 
             StatusMessage = "Выполняется экстренный сброс сети...";
+
+            try
+            {
+                await _privateRouteOrchestrator.StopAsync();
+            }
+            catch { }
 
             try
 
@@ -9101,77 +9315,45 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-            try
-
+            await Task.Run(() =>
             {
-
-                using Process process = Process.Start(new ProcessStartInfo { FileName = "ipconfig", Arguments = "/flushdns", CreateNoWindow = true, UseShellExecute = false });
-
-                process?.WaitForExit(2000);
-
-            }
-
-            catch
-
-            {
-
-            }
-
-
-
-            try
-
-            {
-
-                string[] array = new string[3]
-
+                try
                 {
-
-                    "xray",
-
-                    "sing-box",
-
-                    "tor"
-
-                };
-
-                for (int i = 0; i < array.Length; i++)
-
-                {
-
-                    Process[] processesByName = Process.GetProcessesByName(array[i]);
-
-                    foreach (Process process2 in processesByName)
-
-                    {
-
-                        try
-
-                        {
-
-                            process2.Kill();
-
-                        }
-
-                        catch
-
-                        {
-
-                        }
-
-                    }
-
+                    using Process? process = Process.Start(new ProcessStartInfo { FileName = "ipconfig", Arguments = "/flushdns", CreateNoWindow = true, UseShellExecute = false });
+                    process?.WaitForExit(2000);
                 }
+                catch { }
 
-            }
+                try
+                {
+                    string appDir = Path.GetFullPath(_appEnvironment.AppDirectory);
+                    string dataDir = Path.GetFullPath(_appEnvironment.DataDirectory);
+                    string[] array = { "xray", "sing-box", "tor" };
 
-            catch
-
-            {
-
-            }
-
-
+                    foreach (string procName in array)
+                    {
+                        foreach (Process process2 in Process.GetProcessesByName(procName))
+                        {
+                            try
+                            {
+                                string? exePath = process2.MainModule?.FileName;
+                                if (!string.IsNullOrEmpty(exePath)
+                                    && (exePath.StartsWith(appDir, StringComparison.OrdinalIgnoreCase)
+                                        || exePath.StartsWith(dataDir, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    process2.Kill(entireProcessTree: true);
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                process2.Dispose();
+                            }
+                        }
+                    }
+                }
+                catch { }
+            });
 
             try
             {
@@ -9198,6 +9380,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             StatusMessage = "Ошибка экстренного сброса: " + ex.Message;
 
+        }
+        finally
+        {
+            IsBusy = false;
         }
 
     }
@@ -9634,41 +9820,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             AppendFileCheck(sb, "install-health.json", Path.Combine(_appEnvironment.AppDirectory, "install-health.json"));
 
-            var buffer = new string[7];
-
-            buffer[0] = _appEnvironment.AppDirectory;
-
-            buffer[1] = "runtime";
-
-            buffer[2] = "cores";
-
-            buffer[3] = "xray";
-
-            buffer[4] = "versions";
-
-            buffer[5] = "26.7.28";
-
-            buffer[6] = "xray.exe";
-
-            string text = Path.Combine(buffer);
-
-            var buffer2 = new string[7];
-
-            buffer2[0] = _appEnvironment.AppDirectory;
-
-            buffer2[1] = "runtime";
-
-            buffer2[2] = "cores";
-
-            buffer2[3] = "sing-box";
-
-            buffer2[4] = "versions";
-
-            buffer2[5] = "1.13.19";
-
-            buffer2[6] = "sing-box.exe";
-
-            string singBox = Path.Combine(buffer2);
+            string text = _packageManager.GetCoreExecutablePath("xray")
+                ?? Path.Combine(_appEnvironment.AppDirectory, "runtime", "cores", "xray", "versions", "26.7.28", "xray.exe");
+            string singBox = _packageManager.GetCoreExecutablePath("sing-box")
+                ?? Path.Combine(_appEnvironment.AppDirectory, "runtime", "cores", "sing-box", "versions", "1.13.19", "sing-box.exe");
 
             AppendFileCheck(sb, "xray.exe", text);
 
@@ -10219,27 +10374,51 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
     private static async Task DispatchToUiAsync(Func<Task> action)
-
     {
-
         System.Windows.Application current = System.Windows.Application.Current;
-
         if (current?.Dispatcher == null || current.Dispatcher.CheckAccess())
-
         {
-
             await action();
-
         }
-
         else
-
         {
-
             await current.Dispatcher.InvokeAsync(action).Task.Unwrap();
-
         }
+    }
 
+    private static bool TrySetClipboardText(string text)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                return true;
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                Thread.Sleep(35);
+            }
+        }
+        return false;
+    }
+
+    private static bool TryGetClipboardText(out string text)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                text = Clipboard.GetText();
+                return true;
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                Thread.Sleep(35);
+            }
+        }
+        text = string.Empty;
+        return false;
     }
 
 
@@ -10498,31 +10677,87 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-    private async Task ReconnectForCountryAsync()
+    private void RestoreCountrySelectionWithoutReconnect(string countryCode)
     {
-        for (int wait = 0; wait < 15 && IsBusy; wait++)
+        _isRestoringCountrySelection = true;
+        try
         {
-            await Task.Delay(200);
+            SelectedCountryCode = countryCode;
         }
-
-        if (IsBusy)
+        finally
         {
-            return;
+            _isRestoringCountrySelection = false;
         }
+    }
 
+    private async Task<bool> RestoreCountryConnectionAsync(string countryCode, string? previousNodeId)
+    {
+        _connectionCoordinator.SetCountryFilter(countryCode);
+        RestoreCountrySelectionWithoutReconnect(countryCode);
+
+        if (_connectionCoordinator.CurrentStatus.State == ConnectionState.Connected)
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(previousNodeId) && await _connectionCoordinator.ConnectNodeAsync(previousNodeId))
+            return true;
+
+        // The last node may have gone offline. Try AUTO in the previous country.
+        _connectionCoordinator.SetCountryFilter(countryCode);
+        return await _connectionCoordinator.ConnectAutoAsync();
+    }
+
+    private async Task ReconnectForCountryAsync(string previousCountryCode, string requestedCountryCode, string? previousNodeId)
+    {
         await DispatchToUiAsync(async () =>
         {
-            if (IsBusy) return;
+            if (IsBusy || IsAnyTestingRunning || IsConnectionStartPending || IsConnectionStopping)
+            {
+                RestoreCountrySelectionWithoutReconnect(previousCountryCode);
+                StatusMessage = "Смена страны отменена: дождитесь завершения текущей операции.";
+                return;
+            }
+
             IsBusy = true;
+            StatusMessage = $"Переключаем серверы на страну {requestedCountryCode}…";
             try
             {
                 await _connectionCoordinator.DisconnectAsync();
-                _connectionCoordinator.SetCountryFilter(SelectedCountryCode);
-                StatusMessage = ((await _connectionCoordinator.ConnectAutoAsync()) ? "Подключено к серверу выбранной страны." : (_connectionCoordinator.CurrentStatus.StatusDetails ?? "Нет доступных серверов выбранной страны."));
+                _connectionCoordinator.SetCountryFilter(requestedCountryCode);
+
+                if (await _connectionCoordinator.ConnectAutoAsync())
+                {
+                    StatusMessage = $"Подключено к серверу страны {requestedCountryCode}.";
+                    return;
+                }
+
+                var targetFailure = _connectionCoordinator.CurrentStatus.StatusDetails
+                    ?? $"В стране {requestedCountryCode} нет доступных серверов.";
+                StatusMessage = $"{targetFailure} Возвращаем прежнее подключение…";
+
+                if (await RestoreCountryConnectionAsync(previousCountryCode, previousNodeId))
+                {
+                    StatusMessage = $"Не удалось перейти в страну {requestedCountryCode}. Восстановлено прежнее подключение ({previousCountryCode}).";
+                }
+                else
+                {
+                    StatusMessage = $"Не удалось подключиться в стране {requestedCountryCode}; прежний маршрут тоже недоступен. Проверьте сеть и список серверов.";
+                }
             }
             catch (Exception ex)
             {
-                StatusMessage = "Не удалось сменить страну: " + ex.Message;
+                var restored = false;
+                try
+                {
+                    restored = await RestoreCountryConnectionAsync(previousCountryCode, previousNodeId);
+                }
+                catch
+                {
+                    // Report both the original failure and the loss of rollback below.
+                }
+
+                StatusMessage = restored
+                    ? $"Смена страны не удалась ({ex.Message}); прежнее подключение восстановлено."
+                    : $"Не удалось сменить страну: {ex.Message}. Прежний маршрут восстановить не удалось.";
             }
             finally
             {
@@ -10613,9 +10848,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         }).ToList());
 
-        Nodes.Clear();
-
-        foreach (var item in prepared) Nodes.Add(item);
+        Nodes.ReplaceAll(prepared);
 
 
 
@@ -10651,8 +10884,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var metadata = await _packageManager.GetAllPackageMetadataAsync(CancellationToken.None);
             var items = metadata.Select(item => new CorePackageItemViewModel(item))
                 .Where(item => SelectedCoreFilter != "Supported" || item.HasAdapter).ToList();
-            Cores.Clear();
-            foreach (var item in items) Cores.Add(item);
+            Cores.ReplaceAll(items);
         }
         catch (Exception)
         {
@@ -11138,46 +11370,34 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
     private void OnHealthProgressChanged(HealthProgress p)
-
     {
-
-        DispatchToUi(() =>
-
+        _ = DispatchToUiAsync(() =>
         {
-
             int num = p.Passed + p.Failed + p.Skipped;
-
             int value = ((p.Total > 0) ? (num * 100 / p.Total) : 0);
-
             TestProgressText = $"Проверено {num} из {p.Total} ({value}%)";
-
         });
-
     }
-
-
 
     private void OnNodeTested(NodeProbeResult r)
     {
-        _ = DispatchToUiAsync(async () =>
+        _ = Task.Run(async () =>
         {
             try
             {
-                ProxyNodeItemViewModel? vm = Nodes.FirstOrDefault((ProxyNodeItemViewModel n) => n.Id == r.NodeId);
-                if (vm != null)
+                NodeHealth? nodeHealth = await _healthRepo.GetNodeHealthAsync(r.NodeId).ConfigureAwait(false);
+                await DispatchToUiAsync(() =>
                 {
-                    NodeHealth? nodeHealth = await _healthRepo.GetNodeHealthAsync(r.NodeId);
-                    if (nodeHealth != null)
-                    {
-                        vm.UpdateHealth(nodeHealth);
-                    }
-                    else
-                    {
-                        vm.UpdateProbeResult(r);
-                    }
+                    ProxyNodeItemViewModel? vm = Nodes.FirstOrDefault((ProxyNodeItemViewModel n) => n.Id == r.NodeId);
+                    if (vm == null) return;
+                    if (nodeHealth != null) vm.UpdateHealth(nodeHealth);
+                    else vm.UpdateProbeResult(r);
 
-                    RecalculateNodeCounts();
-                }
+                    if (!IsAnyTestingRunning)
+                    {
+                        RecalculateNodeCounts();
+                    }
+                });
             }
             catch
             {
@@ -11220,7 +11440,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             if (_subscriptionScheduler != null)
                 await _subscriptionScheduler.StopAsync(shutdownCts.Token);
-            if (IsPrivateRouteMode && _privateRouteOrchestrator != null)
+            if (_privateRouteOrchestrator != null &&
+                (IsPrivateRouteMode || _privateRouteOrchestrator.CurrentStatus.State != PrivateRouteState.Disabled || _privateRouteOrchestrator.CurrentStatus.PrivacyLockActive))
                 await _privateRouteOrchestrator.StopAsync(shutdownCts.Token);
             if (_connectionCoordinator != null)
                 await _connectionCoordinator.DisconnectAsync(shutdownCts.Token);
@@ -11580,9 +11801,43 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (_isRestoringCountrySelection)
+        {
+            _connectionCoordinator?.SetCountryFilter(value);
+            _privateRouteOrchestrator?.SetCountryFilter(value);
+            ApplyNodeFilters();
+            SaveCurrentPreferences();
+            _lastSelectedCountryCode = value;
+            return;
+        }
+
+        var previousCountryCode = _lastSelectedCountryCode;
+        if (!_isLoadingPreferences && (IsBusy || IsConnecting || IsAnyTestingRunning || IsConnectionStartPending || IsConnectionStopping))
+        {
+            RestoreCountrySelectionWithoutReconnect(previousCountryCode);
+            StatusMessage = "Смену страны нельзя выполнить во время другой операции. Повторите после её завершения.";
+            return;
+        }
+
         _connectionCoordinator?.SetCountryFilter(value);
+        _privateRouteOrchestrator?.SetCountryFilter(value);
         ApplyNodeFilters();
         SaveCurrentPreferences();
+
+        if (!_isLoadingPreferences && IsPrivateRouteMode && IsConnected && _privateRouteOrchestrator != null)
+        {
+            var entryCountry = _privateRouteOrchestrator.CurrentStatus.EntryNodeCountry;
+            if (!string.IsNullOrEmpty(value) && !string.Equals(entryCountry, value, StringComparison.OrdinalIgnoreCase))
+            {
+                ObserveBackgroundTask(
+                    () => ReconnectPrivateRouteForCountryAsync(previousCountryCode, value),
+                    "Ошибка смены входного сервера Private Route");
+            }
+            else if (string.IsNullOrEmpty(value))
+            {
+                StatusMessage = "Для Private Route выбран автовыбор страны входного узла.";
+            }
+        }
 
         if (!_isLoadingPreferences && IsConnected && !IsPrivateRouteMode && _connectionCoordinator != null)
         {
@@ -11591,9 +11846,44 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                                (!string.IsNullOrEmpty(value) && (activeNode == null || !NodeCountry.Matches(activeNode, value)));
             if (shouldSwitch)
             {
-                ObserveBackgroundTask(ReconnectForCountryAsync, "Ошибка смены страны");
+                ObserveBackgroundTask(
+                    () => ReconnectForCountryAsync(previousCountryCode, value, activeNode?.Id),
+                    "Ошибка смены страны");
             }
         }
+
+        _lastSelectedCountryCode = value;
+    }
+
+    private async Task ReconnectPrivateRouteForCountryAsync(string previousCountryCode, string requestedCountryCode)
+    {
+        await DispatchToUiAsync(async () =>
+        {
+            if (IsBusy || IsAnyTestingRunning || IsConnectionStartPending || IsConnectionStopping)
+            {
+                RestoreCountrySelectionWithoutReconnect(previousCountryCode);
+                _privateRouteOrchestrator?.SetCountryFilter(previousCountryCode);
+                StatusMessage = "Смена страны отменена: дождитесь завершения текущей операции.";
+                return;
+            }
+
+            IsBusy = true;
+            StatusMessage = $"Переключаем входной узел Private Route на страну {requestedCountryCode}…";
+            try
+            {
+                await _privateRouteOrchestrator.StopAsync();
+                _privateRouteOrchestrator.SetCountryFilter(requestedCountryCode);
+                await _privateRouteOrchestrator.StartAsync(null);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Не удалось переключить входной узел Private Route: {ex.Message}";
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        });
     }
 
 }

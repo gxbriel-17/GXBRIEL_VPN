@@ -99,6 +99,7 @@ public interface IConnectionCoordinator : IAsyncDisposable, IDisposable
     void SetCountryFilter(string? country);
     void SetAutoFailoverEnabled(bool enabled);
     void SetKillSwitchEnabled(bool enabled);
+    void ConfigureAutomationPolicy(AutomationPolicy policy, bool excludeDeadFromAuto = true) { }
     void SetConnectionModeController(IConnectionModeController modeController);
     Task<bool> ConnectAutoAsync(AutoSelectionOptions? autoOptions = null, CancellationToken ct = default);
     Task<bool> ConnectNodeAsync(string nodeId, CancellationToken ct = default);

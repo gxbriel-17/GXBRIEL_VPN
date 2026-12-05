@@ -33,6 +33,7 @@ public sealed class UserPreferences
     public string DirectDnsText { get; set; } = "77.88.8.8, 1.1.1.1 (Яндекс / Cloudflare)";
     public string ProxyDnsText { get; set; } = "1.1.1.1, 8.8.8.8 (DoH / DoT encrypted)";
     public bool IsPrivateRouteMode { get; set; } = false;
+    public bool PrivateRouteAllowLan { get; set; } = true;
     public bool KillSwitchEnabled { get; set; } = false;
     public GXBRIEL.VPN.Domain.Enums.ConnectionMode ConnectionMode { get; set; } = GXBRIEL.VPN.Domain.Enums.ConnectionMode.SystemProxy;
     public bool IsGroupingByCountry { get; set; } = false;

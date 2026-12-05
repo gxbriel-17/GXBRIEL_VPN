@@ -11,7 +11,7 @@ public sealed class DatabaseBootstrap : IAsyncDisposable
     private readonly string _databasePath;
 
     /// <summary>Current schema version implemented in this build.</summary>
-    public const int CurrentSchemaVersion = 12;
+    public const int CurrentSchemaVersion = 13;
 
     public DatabaseBootstrap(string databasePath)
     {
@@ -105,12 +105,19 @@ public sealed class DatabaseBootstrap : IAsyncDisposable
             10 => Migration_010_RuntimeSignificantProxyFields(conn, ct),
             11 => Migration_011_EnsureAlterId(conn, ct),
             12 => Migration_012_NodeHealthLastFailureType(conn, ct),
+            13 => Migration_013_RoutingRuleIsUserCustom(conn, ct),
             _ => throw new InvalidOperationException($"Unknown migration version {version}")
         };
 
     private static async Task Migration_012_NodeHealthLastFailureType(SqliteConnection conn, CancellationToken ct)
     {
         await AddColumnIfNotExistsAsync(conn, "NodeHealth", "LastFailureType", "TEXT NOT NULL DEFAULT 'None'", ct);
+    }
+
+    private static async Task Migration_013_RoutingRuleIsUserCustom(SqliteConnection conn, CancellationToken ct)
+    {
+        await AddColumnIfNotExistsAsync(conn, "RoutingRule", "IsUserCustom", "INTEGER NOT NULL DEFAULT 0", ct);
+        await ExecuteNonQueryAsync(conn, "UPDATE RoutingRule SET IsUserCustom = 1 WHERE Description LIKE 'Custom %';", ct);
     }
 
     private static async Task Migration_010_RuntimeSignificantProxyFields(SqliteConnection conn, CancellationToken ct)

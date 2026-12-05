@@ -41,15 +41,19 @@ public sealed partial class MainViewModel
     partial void OnIsSpeedTestingChanged(bool value) => RefreshActivityFeedback();
     partial void OnIsUpdatingAppChanged(bool value) => RefreshActivityFeedback();
     partial void OnIsCoreMaintenanceRunningChanged(bool value) => RefreshActivityFeedback();
+    partial void OnIsDiagnosticsRunningChanged(bool value) => RefreshActivityFeedback();
 
     private void RefreshActivityFeedback()
     {
         OnPropertyChanged(nameof(ActivityStatusText));
+        OnPropertyChanged(nameof(IsAnyActivityRunning));
+        SetProtectionModeCommand.NotifyCanExecuteChanged();
         RunHousekeepingPreviewCommand.NotifyCanExecuteChanged();
         ExecuteHousekeepingCommand.NotifyCanExecuteChanged();
         UpdateGeoFilesCommand.NotifyCanExecuteChanged();
         BackupDatabaseCommand.NotifyCanExecuteChanged();
         ExportDiagnosticsCommand.NotifyCanExecuteChanged();
+        EmergencyNetworkResetCommand.NotifyCanExecuteChanged();
         CheckCoreUpdatesCommand.NotifyCanExecuteChanged();
         InstallMinimalCoresCommand.NotifyCanExecuteChanged();
         InstallAllSupportedCoresCommand.NotifyCanExecuteChanged();
@@ -63,13 +67,23 @@ public sealed partial class MainViewModel
 
     private bool CanRunSettingsMaintenance => !IsAnyActivityRunning;
 
+    private bool CanRunEmergencyReset => !IsBusy;
+
     private bool CanPinCore(CorePackageItemViewModel? core) => CanRunSettingsMaintenance
         && core is { HasAdapter: true, IsInstalled: true, IsPinned: false };
 
     [RelayCommand]
     private void OpenConnectionSettings()
     {
+        DismissToast();
         SelectedSettingsSection = "Connection";
+        CurrentScreen = "Settings";
+    }
+
+    [RelayCommand]
+    private void OpenSettingsFromToast()
+    {
+        DismissToast();
         CurrentScreen = "Settings";
     }
 
@@ -278,7 +292,14 @@ public sealed partial class MainViewModel
             if (status.State == PrivateRouteState.Connected)
             {
                 var exitInfo = !string.IsNullOrWhiteSpace(status.TorExitCountry) ? $" (Выход: {status.TorExitCountry})" : "";
-                ShowToast("Private Route активен", $"Туннель VPN + Tor построен{exitInfo}", NotificationSeverity.Success);
+                if (status.PrivacyLockActive)
+                {
+                    ShowToast("Private Route активен", $"Туннель VPN + Tor построен{exitInfo}", NotificationSeverity.Success);
+                }
+                else
+                {
+                    ShowToast("Private Route активен (без WFP Lock)", $"Туннель VPN + Tor построен{exitInfo}. Запустите от администратора для аппаратной блокировки утечек.", NotificationSeverity.Warning, 6500);
+                }
             }
             else if (status.State == PrivateRouteState.Failed)
             {

@@ -63,10 +63,12 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(newEntryServerIp);
 
+        string entryIp;
         bool allowLan;
         lock (_lock)
         {
             _currentEntryIp = newEntryServerIp.Trim();
+            entryIp = _currentEntryIp;
             allowLan = _currentAllowLan;
         }
 
@@ -76,13 +78,13 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
         try
         {
             // Update the allowed entry server rule without creating a leak window
-            await RunNetshAsync($"advfirewall firewall set rule name=\"{RulePrefix}ALLOW_ENTRY\" new remoteip=\"{_currentEntryIp}\"", ct);
-            _logger?.LogInformation("Privacy Lock updated with new entry IP: {EntryIp}", _currentEntryIp);
+            await RunNetshAsync($"advfirewall firewall set rule name=\"{RulePrefix}ALLOW_ENTRY\" new remoteip=\"{entryIp}\"", ct);
+            _logger?.LogInformation("Privacy Lock updated with new entry IP: {EntryIp}", entryIp);
         }
         catch (Exception ex)
         {
             _logger?.LogWarning(ex, "Failed to update entry server rule. Re-applying all rules.");
-            await ApplyRulesAsync(_currentEntryIp, allowLan, ct);
+            await ApplyRulesAsync(entryIp, allowLan, ct);
         }
     }
 
@@ -118,8 +120,8 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
 
     private async Task ApplyRulesAsync(string entryIp, bool allowLan, CancellationToken ct)
     {
-        // 1. Clean any existing lock rules first to ensure clean state
-        await RemoveAllLockRulesAsync(ct);
+        // 1. Delete old lock rules without reopening outbound policy (prevents any leak window during updates)
+        await DeleteLockRulesOnlyAsync(ct);
 
         // 2. Allow Loopback (127.0.0.1, ::1)
         await RunNetshAsync($"advfirewall firewall add rule name=\"{RulePrefix}ALLOW_LOOPBACK\" dir=out action=allow remoteip=127.0.0.1,::1 enable=yes", ct);
@@ -142,9 +144,8 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
         await RunNetshAsync("advfirewall set allprofiles firewallpolicy blockinbound,blockoutbound", ct);
     }
 
-    private async Task RemoveAllLockRulesAsync(CancellationToken ct)
+    private async Task DeleteLockRulesOnlyAsync(CancellationToken ct)
     {
-        // Delete all rules matching our prefix
         var rulesToDelete = new[]
         {
             $"{RulePrefix}BLOCK_ALL",
@@ -167,6 +168,11 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
                 // Rule might not exist, ignore
             }
         }
+    }
+
+    private async Task RemoveAllLockRulesAsync(CancellationToken ct)
+    {
+        await DeleteLockRulesOnlyAsync(ct);
 
         // Restore default outbound policy
         try

@@ -338,9 +338,13 @@
                                         <Style TargetType="Ellipse">
                                             <Setter Property="Fill" Value="Transparent" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                                <MultiDataTrigger>
+                                                    <MultiDataTrigger.Conditions>
+                                                        <Condition Binding="{Binding IsConnected}" Value="True" />
+                                                        <Condition Binding="{Binding IsWindowSuspended}" Value="False" />
+                                                    </MultiDataTrigger.Conditions>
                                                     <Setter Property="Fill" Value="#10B981" />
-                                                    <DataTrigger.EnterActions>
+                                                    <MultiDataTrigger.EnterActions>
                                                         <BeginStoryboard x:Name="ConnectedPulseStoryboard">
                                                             <Storyboard RepeatBehavior="Forever" AutoReverse="True">
                                                                 <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.15" To="0.55" Duration="0:0:1.6">
@@ -354,14 +358,18 @@
                                                                 </DoubleAnimation>
                                                             </Storyboard>
                                                         </BeginStoryboard>
-                                                    </DataTrigger.EnterActions>
-                                                    <DataTrigger.ExitActions>
-                                                    <RemoveStoryboard BeginStoryboardName="ConnectedPulseStoryboard" />
-                                                    </DataTrigger.ExitActions>
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding IsHomeConnectionInProgress}" Value="True">
+                                                    </MultiDataTrigger.EnterActions>
+                                                    <MultiDataTrigger.ExitActions>
+                                                        <RemoveStoryboard BeginStoryboardName="ConnectedPulseStoryboard" />
+                                                    </MultiDataTrigger.ExitActions>
+                                                </MultiDataTrigger>
+                                                <MultiDataTrigger>
+                                                    <MultiDataTrigger.Conditions>
+                                                        <Condition Binding="{Binding IsHomeConnectionInProgress}" Value="True" />
+                                                        <Condition Binding="{Binding IsWindowSuspended}" Value="False" />
+                                                    </MultiDataTrigger.Conditions>
                                                     <Setter Property="Fill" Value="#F59E0B" />
-                                                    <DataTrigger.EnterActions>
+                                                    <MultiDataTrigger.EnterActions>
                                                         <BeginStoryboard x:Name="ConnectingPulseStoryboard">
                                                             <Storyboard RepeatBehavior="Forever" AutoReverse="True">
                                                                 <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.2" To="0.75" Duration="0:0:0.6" />
@@ -369,11 +377,11 @@
                                                                 <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="1.0" To="1.4" Duration="0:0:0.6" />
                                                             </Storyboard>
                                                         </BeginStoryboard>
-                                                    </DataTrigger.EnterActions>
-                                                    <DataTrigger.ExitActions>
-                                                    <RemoveStoryboard BeginStoryboardName="ConnectingPulseStoryboard" />
-                                                    </DataTrigger.ExitActions>
-                                                </DataTrigger>
+                                                    </MultiDataTrigger.EnterActions>
+                                                    <MultiDataTrigger.ExitActions>
+                                                        <RemoveStoryboard BeginStoryboardName="ConnectingPulseStoryboard" />
+                                                    </MultiDataTrigger.ExitActions>
+                                                </MultiDataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Ellipse.Style>
@@ -566,7 +574,7 @@
                                         </Grid.ColumnDefinitions>
 
                                         <Button Grid.Column="0" Height="34" Padding="10,0" Command="{Binding SetProtectionModeCommand}" CommandParameter="Standard"
-                                                Cursor="Hand" ToolTip="Прямой VPN туннель через выбранный узел">
+                                                Cursor="Hand" ToolTip="Обычный VPN через выбранный сервер. Smart Routing применяет правила и исключения. Смена режима остановит текущую сессию.">
                                             <Button.Style>
                                                 <Style TargetType="Button" BasedOn="{StaticResource HomeQuietButton}">
                                                     <Setter Property="Background" Value="Transparent" />
@@ -584,7 +592,7 @@
                                         </Button>
 
                                         <Button Grid.Column="1" Height="34" Padding="10,0" Command="{Binding SetProtectionModeCommand}" CommandParameter="PrivateRoute"
-                                                Cursor="Hand" ToolTip="Private Route: Tor через VPN-узел">
+                                                Cursor="Hand" ToolTip="Private Route: трафик идёт через VPN-узел и Tor; скорость обычно ниже. Перед использованием проверьте статус Tor. Смена режима остановит текущую сессию.">
                                             <Button.Style>
                                                 <Style TargetType="Button" BasedOn="{StaticResource HomeQuietButton}">
                                                     <Setter Property="Background" Value="Transparent" />
@@ -618,9 +626,13 @@
                                             <Style TargetType="Border">
                                                 <Setter Property="Visibility" Value="Collapsed" />
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsHomeConnectionVerified}" Value="True">
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding IsHomeConnectionVerified}" Value="True" />
+                                                            <Condition Binding="{Binding IsWindowSuspended}" Value="False" />
+                                                        </MultiDataTrigger.Conditions>
                                                         <Setter Property="Visibility" Value="Visible" />
-                                                        <DataTrigger.EnterActions>
+                                                        <MultiDataTrigger.EnterActions>
                                                             <BeginStoryboard x:Name="ConnectedAuraPulse">
                                                                 <Storyboard RepeatBehavior="Forever" AutoReverse="True">
                                                                     <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.25" To="0.75" Duration="0:0:1.8">
@@ -634,11 +646,11 @@
                                                                     </DoubleAnimation>
                                                                 </Storyboard>
                                                             </BeginStoryboard>
-                                                        </DataTrigger.EnterActions>
-                                                        <DataTrigger.ExitActions>
+                                                        </MultiDataTrigger.EnterActions>
+                                                        <MultiDataTrigger.ExitActions>
                                                             <RemoveStoryboard BeginStoryboardName="ConnectedAuraPulse" />
-                                                        </DataTrigger.ExitActions>
-                                                    </DataTrigger>
+                                                        </MultiDataTrigger.ExitActions>
+                                                    </MultiDataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </Border.Style>
@@ -701,7 +713,8 @@
                                             <ComboBox Grid.Column="1" Style="{StaticResource CountrySelector}"
                                                       ItemsSource="{Binding CountryChoices}" SelectedValuePath="Code"
                                                       SelectedValue="{Binding SelectedCountryCode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                      Height="30" MinWidth="116" Width="Auto" MaxWidth="132" ToolTip="Страна выхода" />
+                                                      Height="30" MinWidth="116" Width="Auto" MaxWidth="132"
+                                                      ToolTip="Страна сервера: в обычном VPN выбирает выходную страну, в Private Route — страну входного VPN-узла (перед Tor). При смене активное соединение переключится автоматически." />
                                         </Grid>
 
                                         <!-- Active Server Picker Row Button -->
@@ -732,7 +745,7 @@
                                                 </StackPanel>
                                             </Button>
                                             <Button Grid.Column="2" Height="32" Style="{StaticResource SecondaryButton}" Command="{Binding ConnectBestServerCommand}"
-                                                    ToolTip="Автоматически подключиться к серверу с наименьшей задержкой" Padding="6,0" HorizontalAlignment="Stretch">
+                                                    ToolTip="Автоматически подобрать и подключить лучший доступный сервер по активной политике и выбранной стране" Padding="6,0" HorizontalAlignment="Stretch">
                                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                                     <TextBlock Text="⚡" FontSize="11" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{DynamicResource BrushAccentLight}" />
                                                     <TextBlock Text="Лучший сервер" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" VerticalAlignment="Center" />
@@ -742,9 +755,10 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Active Routing Mode Pill -->
-                                <Border x:Name="RoutingModeCard" Grid.Row="3" Height="30" Background="Transparent" BorderBrush="{DynamicResource BrushBorderDefault}"
-                                        BorderThickness="0" CornerRadius="10" Padding="0" Margin="0,8,0,0">
+                                <!-- Active Routing Mode Pill (clickable -> Routing) -->
+                                <Button x:Name="RoutingModeCard" Grid.Row="3" Style="{StaticResource HomeQuietButton}" Height="32" Padding="8,0" Margin="-8,8,-8,0"
+                                        HorizontalContentAlignment="Stretch" Command="{Binding NavigateCommand}" CommandParameter="Routing"
+                                        ToolTip="Открыть настройки маршрутизации и пользовательских правил">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
@@ -756,7 +770,7 @@
                                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Grid.Column="2" Text="{Binding HomeConnectionModeText}" FontSize="11" Foreground="{DynamicResource BrushTextMuted}" VerticalAlignment="Center" />
                                     </Grid>
-                                </Border>
+                                </Button>
 
                                 <!-- Anchored Security Status Footer -->
                                 
@@ -818,16 +832,46 @@
                                         </StackPanel>
                                         <WrapPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,12,0,0">
                                             <Border Background="{DynamicResource BrushSurfaceSecondary}" BorderBrush="{DynamicResource BrushBorderDefault}"
-                                                    BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,10,0">
+                                                    BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,8,0"
+                                                    ToolTip="Состояние DNS Leak Guard: в Private Route весь DNS принудительно направляется через Tor.">
                                                 <TextBlock Text="{Binding PrivateRouteDnsStatusText}" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource BrushTextSecondary}" />
                                             </Border>
-                                            <Button Style="{StaticResource HomeQuietButton}" Height="32" Padding="10,0" Command="{Binding RunPrivateRouteDiagnosticsCommand}" Content="Диагностика" />
+                                            <Border Background="{DynamicResource BrushSurfaceSecondary}" BorderBrush="{DynamicResource BrushBorderDefault}"
+                                                    BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,8,0"
+                                                    ToolTip="Состояние аппаратного Kill Switch (Windows Firewall Privacy Lock), блокирующего утечки трафика мимо VPN и Tor.">
+                                                <TextBlock Text="{Binding PrivateRouteLockStatusText}" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource BrushTextSecondary}" />
+                                            </Border>
+                                            <Border Background="{DynamicResource BrushSurfaceSecondary}" BorderBrush="{DynamicResource BrushBorderDefault}"
+                                                    BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,8,0"
+                                                    Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisConverter}}"
+                                                    ToolTip="Текущая скорость загрузки и объём сессии в режиме Private Route.">
+                                                <TextBlock FontSize="11" FontWeight="Medium" Foreground="{DynamicResource BrushAccentLight}">
+                                                    <Run Text="↓ " /><Run Text="{Binding TrafficDownText, Mode=OneWay}" /><Run Text=" · ↑ " /><Run Text="{Binding TrafficUpText, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ConnectionDurationText, Mode=OneWay}" />
+                                                </TextBlock>
+                                            </Border>
+                                            <Button Style="{StaticResource HomeQuietButton}" Height="32" Padding="10,0" Command="{Binding RunPrivateRouteDiagnosticsCommand}" Content="Диагностика"
+                                                    ToolTip="Выполнить 10-точечную проверку Tor runtime, sing-box, DNS Leak Guard, Privacy Lock и выходного IP." />
                                         </WrapPanel>
+                                        <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Margin="0,10,0,0"
+                                                    Visibility="{Binding IsPrivateRouteBootstrapping, Converter={StaticResource BoolToVisConverter}}">
+                                            <Grid Margin="0,0,0,4">
+                                                <TextBlock Text="{Binding PrivateRouteStatusMessage}" FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,0,44,0" />
+                                                <TextBlock HorizontalAlignment="Right" Text="{Binding PrivateRouteTorBootstrapPercent, StringFormat='{}{0}%'}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
+                                            </Grid>
+                                            <ProgressBar Height="5" Minimum="0" Maximum="100" Value="{Binding PrivateRouteTorBootstrapPercent, Mode=OneWay}"
+                                                         Foreground="{DynamicResource BrushAccentLight}" Background="{DynamicResource BrushSurfaceSecondary}" BorderThickness="0" />
+                                        </StackPanel>
                                     </Grid>
 
                                     <Border Grid.Row="1" Background="#25EF4444" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,12"
                                             Visibility="{Binding IsPrivateRouteBlocked, Converter={StaticResource BoolToVisConverter}}">
-                                        <TextBlock Text="{Binding PrivateRouteBlockWarning}" FontSize="11.5" FontWeight="SemiBold" Foreground="#FCA5A5" TextWrapping="Wrap" />
+                                        <DockPanel LastChildFill="True">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource DangerButton}" Height="28" Padding="10,0" Margin="10,0,0,0"
+                                                    VerticalAlignment="Center" Content="Снять блокировку"
+                                                    Command="{Binding ToggleConnectionCommand}"
+                                                    ToolTip="Остановить Private Route и выключить защитную блокировку трафика (Privacy Lock)." />
+                                            <TextBlock Text="{Binding PrivateRouteBlockWarning}" FontSize="11.5" FontWeight="SemiBold" Foreground="#FCA5A5" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                        </DockPanel>
                                     </Border>
 
                                     <Grid x:Name="RouteVisualization" Grid.Row="2">
@@ -958,7 +1002,10 @@
                                     <Grid Grid.Row="2" x:Name="TrafficChartArea" ToolTip="{Binding TrafficPeakSpeedText, StringFormat='Пиковая скорость: {0}'}">
                                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                                         <DockPanel Margin="0,0,0,8">
-                                            <Button DockPanel.Dock="Right" Style="{StaticResource HomeQuietButton}" Height="24" Padding="8,0" FontSize="11" Content="{Binding TrafficGraphToggleText}" Command="{Binding ToggleTrafficGraphModeCommand}" />
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource HomeQuietButton}" Height="24" Padding="8,0" FontSize="11"
+                                                    Content="{Binding TrafficGraphToggleText}" Command="{Binding ToggleTrafficGraphModeCommand}"
+                                                    ToolTip="Показать или скрыть график скорости в реальном времени"
+                                                    AutomationProperties.Name="Переключить отображение графика скорости" />
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <Ellipse Width="5" Height="5" Fill="#34D399" VerticalAlignment="Center" Margin="0,0,6,0" /><TextBlock Text="Скачивание" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11" Margin="0,0,16,0" />
                                                 <Ellipse Width="5" Height="5" Fill="#A5B4FC" VerticalAlignment="Center" Margin="0,0,6,0" /><TextBlock Text="Отправка" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11" />
@@ -1169,20 +1216,29 @@
                                     <TextBlock.RenderTransform>
                                         <ScaleTransform ScaleX="1.0" ScaleY="1.0" />
                                     </TextBlock.RenderTransform>
-                                    <TextBlock.Triggers>
-                                        <EventTrigger RoutedEvent="Loaded">
-                                            <BeginStoryboard>
-                                                <Storyboard RepeatBehavior="Forever" AutoReverse="True">
-                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="0.9" To="1.25" Duration="0:0:0.6">
-                                                        <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
-                                                    </DoubleAnimation>
-                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.9" To="1.25" Duration="0:0:0.6">
-                                                        <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
-                                                    </DoubleAnimation>
-                                                </Storyboard>
-                                            </BeginStoryboard>
-                                        </EventTrigger>
-                                    </TextBlock.Triggers>
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsAnyTestingRunning}" Value="True">
+                                                    <DataTrigger.EnterActions>
+                                                        <BeginStoryboard x:Name="RunBadgePulse">
+                                                            <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                                                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="0.9" To="1.25" Duration="0:0:0.6">
+                                                                    <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                                                                </DoubleAnimation>
+                                                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.9" To="1.25" Duration="0:0:0.6">
+                                                                    <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                                                                </DoubleAnimation>
+                                                            </Storyboard>
+                                                        </BeginStoryboard>
+                                                    </DataTrigger.EnterActions>
+                                                    <DataTrigger.ExitActions>
+                                                        <StopStoryboard BeginStoryboardName="RunBadgePulse" />
+                                                    </DataTrigger.ExitActions>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
                                 </TextBlock>
                                 <ProgressBar Width="32" Height="4" IsIndeterminate="True" Foreground="#A855F7" Background="#2E1065" BorderThickness="0" Margin="0,0,10,0" VerticalAlignment="Center" />
                                 <TextBlock Text="{Binding TestProgressText}" FontSize="12" FontWeight="SemiBold" Foreground="#F3E8FF" VerticalAlignment="Center" />
@@ -1287,34 +1343,52 @@
                         <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="Все"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать все серверы из всех подписок"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=All}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="All" />
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="Работают"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать только серверы, успешно прошедшие RealPing"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Healthy}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="Healthy" />
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="Избранное"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать серверы, отмеченные звёздочкой ★"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Favorites}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="Favorites" />
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="VLESS"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать только VLESS серверы"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=VLESS}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="VLESS" />
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="VMess"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать только VMess серверы"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=VMess}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="VMess" />
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="Shadowsocks"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать только Shadowsocks серверы"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Shadowsocks}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="Shadowsocks" />
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="Trojan"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать только Trojan серверы"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Trojan}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="Trojan" />
+                            <RadioButton Style="{StaticResource FilterChipButton}" Content="Hysteria2"
+                                         GroupName="ServerFilter"
+                                         ToolTip="Показать только Hysteria2 серверы (QUIC)"
+                                         IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Hy2}"
+                                         Command="{Binding FilterServersCommand}" CommandParameter="Hy2" />
+                            <RadioButton Style="{StaticResource FilterChipButton}" Content="TUIC"
+                                         GroupName="ServerFilter"
+                                         ToolTip="Показать только TUIC серверы (QUIC)"
+                                         IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=TUIC}"
+                                         Command="{Binding FilterServersCommand}" CommandParameter="TUIC" />
                             <RadioButton Style="{StaticResource FilterChipButton}" Content="Недоступные"
                                          GroupName="ServerFilter"
+                                         ToolTip="Показать серверы в карантине или не ответившие на проверку"
                                          IsChecked="{Binding SelectedFilterChip, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Quarantined}"
                                          Command="{Binding FilterServersCommand}" CommandParameter="Quarantined" />
                         </WrapPanel>
@@ -1324,7 +1398,7 @@
                             <ComboBox Style="{StaticResource CountrySelector}" ItemsSource="{Binding CountryChoices}" SelectedValuePath="Code"
                                   SelectedValue="{Binding SelectedCountryCode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                   Width="220" Height="30" Margin="8,0,0,0" VerticalContentAlignment="Center"
-                                  ToolTip="Страна для AUTO и автопереключения. Серверы других стран исключаются."
+                                  ToolTip="Страна для AUTO. При активном VPN произойдёт переключение; если рабочие узлы не найдутся, приложение попробует восстановить прежнее подключение."
                                   AutomationProperties.Name="Страна для автоматического подключения" />
                             <TextBlock Text="{Binding ServerListSummary}" Foreground="{DynamicResource BrushTextMuted}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center" />
                             <Button Height="30" Padding="10,0" Margin="12,0,0,0"
@@ -1444,7 +1518,7 @@
                                   VirtualizingPanel.VirtualizationMode="Recycling"
                                   VirtualizingPanel.CacheLength="2"
                                   VirtualizingPanel.CacheLengthUnit="Page"
-                                  ScrollViewer.IsDeferredScrollingEnabled="True"
+                                  ScrollViewer.IsDeferredScrollingEnabled="False"
                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                   CanUserReorderColumns="True"
                                   CanUserResizeColumns="True"
@@ -1545,6 +1619,7 @@
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <Button Background="Transparent" BorderThickness="0" Cursor="Hand"
+                                                    ToolTip="Добавить или убрать сервер из избранного"
                                                     AutomationProperties.Name="Добавить или убрать сервер из избранного"
                                                     Command="{Binding DataContext.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                     CommandParameter="{Binding}">
@@ -1612,7 +1687,7 @@
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
                                                 <Border Grid.Column="0" Width="20" Height="14" CornerRadius="2" ClipToBounds="True" Margin="0,0,8,0" VerticalAlignment="Center">
-                                                    <Image Source="{Binding FlagIconSource}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                    <Image Source="{Binding FlagIconSource}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="LowQuality" />
                                                 </Border>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding CleanDisplayName}" FontSize="12.5" FontWeight="SemiBold"
@@ -1949,9 +2024,11 @@
                                 <TextBlock Text="Попробуйте изменить поисковый запрос, сбросить фильтры или импортировать новые узлы." FontSize="12.5" Foreground="{DynamicResource BrushTextSecondary}" HorizontalAlignment="Center" TextAlignment="Center" MaxWidth="380" TextWrapping="Wrap" Margin="0,0,0,16" />
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                     <Button Style="{StaticResource SecondaryButton}" Height="34" Padding="16,0" Margin="0,0,8,0"
-                                            Command="{Binding ResetSearchFilterCommand}" Content="Сбросить фильтры" />
+                                            Command="{Binding ResetSearchFilterCommand}" Content="Сбросить фильтры"
+                                            ToolTip="Сбросить строку поиска, страну и фильтр протокола" />
                                     <Button Style="{StaticResource PrimaryButton}" Height="34" Padding="16,0"
-                                            Command="{Binding OpenAddSubModalCommand}" Content="➕ Добавить подписку" />
+                                            Command="{Binding OpenAddSubModalCommand}" Content="➕ Добавить подписку"
+                                            ToolTip="Добавить новую подписку (HTTPS) для загрузки серверов" />
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -1978,16 +2055,21 @@
                             <TextBlock Text="Подписки" Style="{StaticResource TextPageTitle}" />
                             <TextBlock Text="Управление источниками конфигураций и автоматическое обновление" Style="{StaticResource TextBodySecondary}" Margin="0,3,0,0" />
                         </StackPanel>
-                        <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                        <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"
+                                   IsEnabled="{Binding IsAnyActivityRunning, Converter={StaticResource InverseBool}}">
                             <Button Style="{StaticResource SecondaryButton}" Height="34" Padding="12,0" Margin="0,0,8,0"
                                     Command="{Binding ImportFromClipboardCommand}" Content="Из буфера"
-                                    ToolTip="Импортировать подписку или сервер из буфера обмена" />
+                                    ToolTip="Импортировать подписку или сервер из буфера обмена (Ctrl+V)" />
                             <Button Style="{StaticResource SecondaryButton}" Height="34" Padding="12,0" Margin="0,0,8,0"
                                     Command="{Binding SyncAllSubscriptionsCommand}" Content="Обновить все"
-                                    ToolTip="Обновить все подписки" />
+                                    ToolTip="Принудительно синхронизировать все удалённые подписки (без ожидания расписания)" />
                             <Button Style="{StaticResource PrimaryButton}" Height="34" Padding="14,0"
-                                    Command="{Binding OpenAddSubModalCommand}" Content="+ Добавить подписку" />
+                                    Command="{Binding OpenAddSubModalCommand}" Content="+ Добавить подписку"
+                                    ToolTip="Добавить новую подписку по URL (Base64, V2Ray, SIP002, Clash YAML, sing-box JSON)" />
                         </WrapPanel>
+                        <ProgressBar Grid.Row="0" Grid.ColumnSpan="2" Height="3" VerticalAlignment="Bottom" Margin="0,0,0,-10"
+                                     IsIndeterminate="True" Foreground="{DynamicResource BrushAccentPrimary}" Background="Transparent" BorderThickness="0"
+                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisConverter}}" />
                     </Grid>
 
                     <Grid Grid.Row="1">
@@ -2040,11 +2122,12 @@
                                                 <TextBlock Text="{Binding DetailsText}" FontSize="11" Foreground="{DynamicResource BrushTextMuted}" />
                                             </StackPanel>
 
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                                        IsEnabled="{Binding DataContext.IsAnyActivityRunning, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource InverseBool}}">
                                                 <Button Style="{StaticResource SecondaryButton}" Height="32" Padding="12,0" Margin="0,0,8,0"
                                                         Visibility="{Binding IsLocalOnly, Converter={StaticResource InverseBoolToVis}}"
                                                         Command="{Binding DataContext.SyncSingleSubscriptionCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                        CommandParameter="{Binding}" Content="🔄 Обновить" />
+                                                        CommandParameter="{Binding}" Content="🔄 Обновить" ToolTip="Обновить список серверов из этой подписки" />
                                                 <Button Style="{StaticResource SecondaryButton}" Height="32" Padding="10,0" Margin="0,0,8,0"
                                                         Visibility="{Binding IsLocalOnly, Converter={StaticResource InverseBoolToVis}}"
                                                         Command="{Binding DataContext.OpenEditSubModalCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
@@ -2071,11 +2154,14 @@
                                 </Border>
                                 <TextBlock Text="Нет добавленных подписок" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" HorizontalAlignment="Center" Margin="0,0,0,6" />
                                 <TextBlock Text="Добавьте URL подписки от вашего VPN-провайдера или импортируйте конфигурацию из буфера обмена." FontSize="12.5" Foreground="{DynamicResource BrushTextSecondary}" HorizontalAlignment="Center" TextAlignment="Center" MaxWidth="400" TextWrapping="Wrap" Margin="0,0,0,16" />
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"
+                                            IsEnabled="{Binding IsAnyActivityRunning, Converter={StaticResource InverseBool}}">
                                     <Button Style="{StaticResource PrimaryButton}" Height="34" Padding="16,0" Margin="0,0,10,0"
-                                            Command="{Binding OpenAddSubModalCommand}" Content="+ Добавить подписку" />
+                                            Command="{Binding OpenAddSubModalCommand}" Content="+ Добавить подписку"
+                                            ToolTip="Добавить новую подписку по HTTPS-ссылке" />
                                     <Button Style="{StaticResource SecondaryButton}" Height="34" Padding="16,0"
-                                            Command="{Binding ImportFromClipboardCommand}" Content="Вставить из буфера" />
+                                            Command="{Binding ImportFromClipboardCommand}" Content="Вставить из буфера"
+                                            ToolTip="Импортировать ссылку подписки или список серверов из буфера обмена (Ctrl+V)" />
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -2089,8 +2175,24 @@
                               Visibility="{Binding CurrentScreen, Converter={StaticResource ScreenToVis}, ConverterParameter=Routing}"
                               VerticalScrollBarVisibility="Auto">
                     <StackPanel>
-                        <TextBlock Text="Маршрутизация" Style="{StaticResource TextPageTitle}" />
-                        <TextBlock Text="Выберите режим перенаправления интернет-трафика" Style="{StaticResource TextBodySecondary}" Margin="0,3,0,20" />
+                        <Grid Margin="0,0,0,20">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Маршрутизация" Style="{StaticResource TextPageTitle}" />
+                                <TextBlock Text="Умный выбор маршрута по доменам, Geo-базам и приложениям Windows" Style="{StaticResource TextBodySecondary}" Margin="0,3,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Border Background="{DynamicResource BrushSurfaceSecondary}" BorderBrush="{DynamicResource BrushBorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="10,5" Margin="0,0,8,0">
+                                    <TextBlock Text="{Binding GeoResourcesStatusText}" FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" VerticalAlignment="Center" />
+                                </Border>
+                                <Button Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0"
+                                        Command="{Binding UpdateGeoFilesCommand}" Content="🌐 Обновить Geo-базы"
+                                        ToolTip="Скачать актуальные geoip.dat, geosite.dat и Country.mmdb для точной маршрутизации" />
+                            </StackPanel>
+                        </Grid>
 
                         <!-- 3 Primary Mode Cards -->
                         <Grid Margin="0,0,0,24">
@@ -2123,8 +2225,10 @@
                                     <TextBlock Text="Российские сайты и банки идут напрямую без потери скорости. Заблокированные ресурсы направляются через VPN." 
                                                FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" LineHeight="15" Margin="0,0,0,12" />
                                     <Button Style="{StaticResource PrimaryButton}" Height="30" Content="✓ Активен" IsEnabled="False"
+                                            ToolTip="Текущий активный профиль маршрутизации" ToolTipService.ShowOnDisabled="True"
                                             Visibility="{Binding IsSmartRoutingActive, Converter={StaticResource BoolToVisConverter}}" />
                                     <Button Style="{StaticResource SecondaryButton}" Height="30" Content="Выбрать"
+                                            ToolTip="Активировать «Умный режим»: российские банки, Госуслуги и экосистемы — напрямую, остальное — через VPN"
                                             Command="{Binding SelectRoutingPresetCommand}" CommandParameter="Smart"
                                             Visibility="{Binding IsSmartRoutingActive, Converter={StaticResource InverseBoolToVis}}" />
                                 </StackPanel>
@@ -2151,8 +2255,10 @@
                                     <TextBlock Text="В TUN весь интернет-трафик идёт через VPN, кроме локальной сети. В системном прокси — только трафик программ, использующих прокси."
                                                FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" LineHeight="15" Margin="0,0,0,12" />
                                     <Button Style="{StaticResource PrimaryButton}" Height="30" Content="✓ Активен" IsEnabled="False"
+                                            ToolTip="Текущий активный профиль маршрутизации" ToolTipService.ShowOnDisabled="True"
                                             Visibility="{Binding IsFullRoutingActive, Converter={StaticResource BoolToVisConverter}}" />
                                     <Button Style="{StaticResource SecondaryButton}" Height="30" Content="Выбрать"
+                                            ToolTip="Направить весь внешний трафик (и DNS) строго через VPN, кроме локальной сети LAN"
                                             Command="{Binding SelectRoutingPresetCommand}" CommandParameter="Full"
                                             Visibility="{Binding IsFullRoutingActive, Converter={StaticResource InverseBoolToVis}}" />
                                 </StackPanel>
@@ -2179,8 +2285,10 @@
                                     <TextBlock Text="Маршрутизация выбранных программ через VPN (требует включения режима виртуального адаптера TUN)." 
                                                FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" LineHeight="15" Margin="0,0,0,12" />
                                     <Button Style="{StaticResource PrimaryButton}" Height="30" Content="✓ Активен" IsEnabled="False"
+                                            ToolTip="Текущий активный профиль маршрутизации" ToolTipService.ShowOnDisabled="True"
                                             Visibility="{Binding IsAppsRoutingActive, Converter={StaticResource BoolToVisConverter}}" />
                                     <Button Style="{StaticResource SecondaryButton}" Height="30" Content="Выбрать"
+                                            ToolTip="Пропускать через VPN только указанные ниже приложения (.exe). Требует включённый TUN."
                                             Command="{Binding SelectRoutingPresetCommand}" CommandParameter="Apps"
                                             Visibility="{Binding IsAppsRoutingActive, Converter={StaticResource InverseBoolToVis}}" />
                                 </StackPanel>
@@ -2190,17 +2298,31 @@
                         <!-- Domain Routing Tester -->
                         <Border Style="{StaticResource CardContainer}" Padding="20">
                             <StackPanel>
-                                <TextBlock Text="Проверка маршрутизации домена" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,0,6" />
-                                <TextBlock Text="Расчёт по правилам выбранного профиля. Это не проверка реального соединения." TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,14" />
+                                <TextBlock Text="Проверка маршрутизации домена / URL / IP" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,0,6" />
+                                <TextBlock Text="Показывает точное сработавшее правило и пошаговую трассировку оценки. Поддерживает домены, ссылки, host:port и IP." TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,14" />
 
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBox Grid.Column="0" Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,10,0"
-                                             Text="{Binding ExplainDomainInput, UpdateSourceTrigger=PropertyChanged}" />
-                                    <Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Height="36" Padding="18,0" Content="Проверить"
+                                    <TextBox Grid.Column="0" Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,8,0"
+                                             ToolTip="Введите домен (youtube.com), URL (https://tbank.ru) или IP (192.168.1.1) — Enter для проверки"
+                                             Text="{Binding ExplainDomainInput, UpdateSourceTrigger=PropertyChanged}">
+                                        <TextBox.InputBindings>
+                                            <KeyBinding Key="Return" Command="{Binding ExplainRouteCommand}" />
+                                        </TextBox.InputBindings>
+                                    </TextBox>
+                                    <TextBox Grid.Column="1" Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,8,0"
+                                             ToolTip="Необязательно: имя процесса (например, Discord.exe или chrome.exe)"
+                                             Text="{Binding ExplainProcessInput, UpdateSourceTrigger=PropertyChanged}">
+                                        <TextBox.InputBindings>
+                                            <KeyBinding Key="Return" Command="{Binding ExplainRouteCommand}" />
+                                        </TextBox.InputBindings>
+                                    </TextBox>
+                                    <Button Grid.Column="2" Style="{StaticResource PrimaryButton}" Height="36" Padding="18,0" Content="Проверить"
+                                            ToolTip="Проверить по активным правилам выбранного профиля (Enter)"
                                             Command="{Binding ExplainRouteCommand}" />
                                 </Grid>
 
@@ -2231,11 +2353,36 @@
                                         </Style>
                                     </Border.Style>
                                     <StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                            <TextBlock Text="Направление: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
-                                            <TextBlock Text="{Binding ExplainTargetText}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource BrushSuccess}" />
-                                        </StackPanel>
-                                        <TextBlock Text="{Binding ExplainReasonText}" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" />
+                                        <Grid Margin="0,0,0,4">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="Направление: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                                                <TextBlock Text="{Binding ExplainTargetText}" FontSize="12" FontWeight="Bold">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource BrushSuccess}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ExplainIsError}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Visibility="{Binding ExplainHasQuickDomain, Converter={StaticResource BoolToVisConverter}}">
+                                                <Button Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" FontSize="11" Margin="0,0,6,0"
+                                                        Content="+ Через VPN" ToolTip="Добавить этот домен в пользовательские правила через VPN"
+                                                        Command="{Binding QuickAddExplainedDomainCommand}" CommandParameter="Proxy" />
+                                                <Button Style="{StaticResource SecondaryButton}" Height="24" Padding="8,0" FontSize="11"
+                                                        Content="+ Напрямую" ToolTip="Добавить этот домен в исключения (напрямую без VPN)"
+                                                        Command="{Binding QuickAddExplainedDomainCommand}" CommandParameter="Direct" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock Text="{Binding ExplainReasonText}" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" />
+                                        <Expander Header="Пошаговый разбор правил" Margin="0,8,0,0" Foreground="{DynamicResource BrushTextMuted}" FontSize="11">
+                                            <TextBlock Text="{Binding ExplainStepsText}" FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                        </Expander>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -2245,32 +2392,44 @@
                         <Border Style="{StaticResource CardContainer}" Padding="20" Margin="0,16,0,0">
                             <StackPanel>
                                 <TextBlock Text="Пользовательские правила для доменов" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,0,6" />
-                                <TextBlock Text="Добавьте персональные сайты или сервисы для направления через VPN или в прямой обход" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,14" />
+                                <TextBlock Text="Добавьте персональные сайты (можно вставить ссылку целиком) для направления через VPN, напрямую или блокировки" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,14" TextWrapping="Wrap" />
 
                                 <Grid Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="130" />
+                                        <ColumnDefinition Width="140" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBox Grid.Column="0" Style="{StaticResource ModernTextBox}" Height="36" Margin="0,0,10,0"
-                                             Text="{Binding CustomDomainInput, UpdateSourceTrigger=PropertyChanged}" />
+                                             ToolTip="Домен или URL (например: chatgpt.com или https://site.ru) — Enter чтобы добавить"
+                                             Text="{Binding CustomDomainInput, UpdateSourceTrigger=PropertyChanged}">
+                                        <TextBox.InputBindings>
+                                            <KeyBinding Key="Return" Command="{Binding AddCustomDomainRuleCommand}" />
+                                        </TextBox.InputBindings>
+                                    </TextBox>
                                     <ComboBox Grid.Column="1" Style="{StaticResource ModernComboBox}" Height="36" Margin="0,0,10,0"
+                                              ToolTip="Выберите действие для указанного домена"
                                               SelectedValuePath="Tag" SelectedValue="{Binding CustomDomainTarget}">
                                         <ComboBoxItem Content="Через VPN" Tag="Proxy" IsSelected="True" />
                                         <ComboBoxItem Content="Напрямую" Tag="Direct" />
+                                        <ComboBoxItem Content="Блокировать" Tag="Block" />
                                     </ComboBox>
                                     <Button Grid.Column="2" Style="{StaticResource PrimaryButton}" Height="36" Padding="16,0" Content="+ Добавить"
+                                            ToolTip="Сохранить пользовательское правило с высоким приоритетом (Enter)"
                                             Command="{Binding AddCustomDomainRuleCommand}" />
                                 </Grid>
 
-                                <TextBlock Text="{Binding CustomDomainFeedback}" FontSize="11.5" Foreground="{DynamicResource BrushAccentLight}" Margin="0,0,0,8">
+                                <TextBlock Text="{Binding CustomDomainFeedback}" FontSize="11.5" Margin="0,0,0,8" TextWrapping="Wrap">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource BrushAccentLight}" />
                                             <Style.Triggers>
                                                 <Trigger Property="Text" Value="">
                                                     <Setter Property="Visibility" Value="Collapsed" />
                                                 </Trigger>
+                                                <DataTrigger Binding="{Binding CustomDomainIsError}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
+                                                </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </TextBlock.Style>
@@ -2293,7 +2452,116 @@
                                                         <TextBlock Text="{Binding TargetDescription}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
                                                     </Border>
                                                     <Button Grid.Column="2" Style="{StaticResource SecondaryButton}" Height="26" Padding="10,0" FontSize="11" Content="✕ Удалить"
+                                                            ToolTip="Удалить пользовательское правило для этого домена"
                                                             Command="{Binding DataContext.RemoveCustomDomainRuleCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Application Routing (Split Tunneling by .exe in TUN) -->
+                        <Border Style="{StaticResource CardContainer}" Padding="20" Margin="0,16,0,0">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Приложения и игры (TUN Split Tunneling)" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF" />
+                                        <TextBlock Text="Направляет отдельные .exe программы через VPN или в прямой обход. Работает при включённом режиме TUN." FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0"
+                                            Visibility="{Binding IsSystemProxyModeActive, Converter={StaticResource BoolToVisConverter}}"
+                                            Command="{Binding SetConnectionModeCommand}" CommandParameter="Tun"
+                                            Content="🛡️ Включить TUN" ToolTip="Переключиться на TUN-адаптер (требуются права администратора)" />
+                                </Grid>
+
+                                <Grid Margin="0,6,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="160" />
+                                        <ColumnDefinition Width="125" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox Grid.Column="0" Style="{StaticResource ModernComboBox}" Height="34" Margin="0,0,8,0"
+                                              ItemsSource="{Binding AvailableApps}" SelectedItem="{Binding SelectedDiscoveredApp}"
+                                              DisplayMemberPath="DisplayName" ToolTip="Список запущенных и популярных приложений" />
+                                    <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Height="34" Padding="10,0" Margin="0,0,8,0"
+                                            Command="{Binding LoadDiscoveredAppsCommand}" Content="🔄 Найти"
+                                            ToolTip="Просканировать запущенные и популярные приложения Windows" />
+                                    <TextBox Grid.Column="2" Style="{StaticResource ModernTextBox}" Height="34" Margin="0,0,8,0"
+                                             ToolTip="Либо введите имя процесса вручную (например, discord.exe)"
+                                             Text="{Binding CustomAppExecutableInput, UpdateSourceTrigger=PropertyChanged}">
+                                        <TextBox.InputBindings>
+                                            <KeyBinding Key="Return" Command="{Binding AddProfileApplicationCommand}" />
+                                        </TextBox.InputBindings>
+                                    </TextBox>
+                                    <ComboBox Grid.Column="3" Style="{StaticResource ModernComboBox}" Height="34" Margin="0,0,8,0"
+                                              ToolTip="Маршрут для выбранного приложения"
+                                              SelectedValuePath="Tag" SelectedValue="{Binding CustomAppTarget}">
+                                        <ComboBoxItem Content="Через VPN" Tag="Proxy" IsSelected="True" />
+                                        <ComboBoxItem Content="Напрямую" Tag="Direct" />
+                                    </ComboBox>
+                                    <Button Grid.Column="4" Style="{StaticResource PrimaryButton}" Height="34" Padding="14,0" Content="+ Добавить"
+                                            ToolTip="Добавить правило приложения в текущий профиль"
+                                            Command="{Binding AddProfileApplicationCommand}" />
+                                </Grid>
+
+                                <TextBlock Text="{Binding AppRoutingFeedback}" FontSize="11.5" Foreground="{DynamicResource BrushAccentLight}" Margin="0,0,0,8" TextWrapping="Wrap">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <Trigger Property="Text" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+
+                                <ItemsControl ItemsSource="{Binding ProfileApplications}" Margin="0,4,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource BrushSurfaceSecondary}" BorderBrush="{DynamicResource BrushBorderSubtle}"
+                                                    BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,6">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" />
+                                                        <TextBlock Text="{Binding ExecutableName, StringFormat=' ({0})'}" FontSize="11.5" Foreground="{DynamicResource BrushTextMuted}" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                    <Border Grid.Column="1" Background="{DynamicResource BrushAccentSoft}" CornerRadius="5" Padding="8,2" Margin="8,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Target}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
+                                                    </Border>
+                                                    <Button Grid.Column="2" Style="{StaticResource SecondaryButton}" Height="26" Padding="8,0" Margin="0,0,6,0" FontSize="11"
+                                                            Command="{Binding DataContext.ToggleProfileApplicationCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            CommandParameter="{Binding}" ToolTip="Включить или временно отключить правило для этого приложения">
+                                                        <Button.Content>
+                                                            <TextBlock>
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Text" Value="Выкл." />
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsEnabled}" Value="True">
+                                                                                <Setter Property="Text" Value="Вкл. ✓" />
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </Button.Content>
+                                                    </Button>
+                                                    <Button Grid.Column="3" Style="{StaticResource SecondaryButton}" Height="26" Padding="10,0" FontSize="11" Content="✕"
+                                                            ToolTip="Удалить приложение из правил"
+                                                            Command="{Binding DataContext.RemoveProfileApplicationCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                             CommandParameter="{Binding}" />
                                                 </Grid>
                                             </Border>
@@ -2324,41 +2592,49 @@
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="⚙️  Общие"
                                          GroupName="SettingsSections"
+                                         ToolTip="Язык, автозапуск, поведение окна, уведомления и масштаб интерфейса"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=General}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="General" />
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="🔌  Подключение"
                                          GroupName="SettingsSections"
+                                         ToolTip="Режим System Proxy / TUN, защита от утечек (Kill Switch) и настройки Private Route"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Connection}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="Connection" />
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="🤖  Автоматизация"
                                          GroupName="SettingsSections"
+                                         ToolTip="Политика автовыбора узла, failover, фоновые проверки и очистка БД"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Automation}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="Automation" />
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="🧭  Маршрутизация"
                                          GroupName="SettingsSections"
+                                         ToolTip="Настройки DNS (DoH / локальный DNS) и расширенные правила резолвинга"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Routing}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="Routing" />
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="📦  Сетевые ядра"
                                          GroupName="SettingsSections"
+                                         ToolTip="Установка, обновление, фиксация и откат Xray-core и sing-box"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Cores}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="Cores" />
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="🔄  Обновления"
                                          GroupName="SettingsSections"
+                                         ToolTip="Проверка и установка обновлений клиента GXBRIEL VPN"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Updates}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="Updates" />
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="🩺  Диагностика"
                                          GroupName="SettingsSections"
+                                         ToolTip="Сбор архива логов, бэкап базы данных и экстренный сброс сети"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Diagnostics}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="Diagnostics" />
 
                             <RadioButton Style="{StaticResource SettingsTabItem}" Content="ℹ️  О программе"
                                          GroupName="SettingsSections"
+                                         ToolTip="Версия программы, активное ядро и сведения о режиме сборки"
                                          IsChecked="{Binding SelectedSettingsSection, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=About}"
                                          Command="{Binding SelectSettingsSectionCommand}" CommandParameter="About" />
                         </StackPanel>
@@ -2484,17 +2760,23 @@
                                                 <TextBlock Text="🧅" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                 <TextBlock Text="Параметры Private Route" FontSize="13" FontWeight="Bold" Foreground="#FFFFFF" VerticalAlignment="Center" />
                                             </StackPanel>
-                                            <Border HorizontalAlignment="Right" Background="{DynamicResource BrushAccentSoft}" CornerRadius="8" Padding="8,2">
-                                                <TextBlock Text="Tor Expert Bundle 15.0.24" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
+                                            <Border HorizontalAlignment="Right" Background="{DynamicResource BrushAccentSoft}" CornerRadius="8" Padding="8,2"
+                                                    ToolTip="Обнаруженная локальная версия Tor Expert Bundle для Private Route.">
+                                                <TextBlock Text="{Binding PrivateRouteTorVersionText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
                                             </Border>
                                         </Grid>
                                         <TextBlock Text="В режиме Private Route трафик пропускается через Tor цепь поверх выбранного VPN-узла, изолируя destination от оператора VPN." FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,12" TextWrapping="Wrap" />
 
+                                        <CheckBox Content="Разрешать локальную сеть (LAN) в Private Route"
+                                                  IsChecked="{Binding PrivateRouteAllowLan, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Margin="0,0,0,10"
+                                                  ToolTip="Разрешает доступ к устройствам локальной сети (роутер, принтеры, 192.168.x/10.x) при включённом Privacy Lock. Отключите для максимальной изоляции." />
+
                                         <TextBlock Text="Каталог данных Tor (Persistent Data):" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextMuted}" Margin="0,0,0,3" />
-                                        <TextBlock Text="%LocalAppData%\GXBRIEL_VPN\tor" FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,10" />
+                                        <TextBlock Text="{Binding PrivateRouteTorDataDir}" FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis" ToolTip="{Binding PrivateRouteTorDataDir}" Margin="0,0,0,10" />
 
                                         <Button Style="{StaticResource SecondaryButton}" Height="30" Padding="14,0" HorizontalAlignment="Left"
-                                                Command="{Binding RunPrivateRouteDiagnosticsCommand}" Content="Запустить диагностику Private Route" ToolTip="Открыть результаты диагностики цепочки VPN + Tor." />
+                                                Command="{Binding RunPrivateRouteDiagnosticsCommand}" Content="Запустить диагностику Private Route" ToolTip="Открыть результаты 10-точечной диагностики цепочки VPN + Tor." />
                                     </StackPanel>
                                 </Border>
 
@@ -2541,25 +2823,33 @@
                                 <Border Style="{StaticResource CardContainer}" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="Профиль работы автоматики" FontSize="13" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,0,10" />
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
-                                            <RadioButton Style="{StaticResource FilterChipButton}" Content="⚡ Сбалансированный"
+                                        <WrapPanel Orientation="Horizontal" Margin="0,0,0,16">
+                                            <RadioButton Style="{StaticResource FilterChipButton}" Content="⚡ Сбалансированный" Margin="0,0,6,6"
                                                          GroupName="AutomationPreset"
                                                          IsChecked="{Binding SelectedAutomationPreset, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Баланс (Рекомендуется)}"
-                                                         Command="{Binding SelectAutomationPresetCommand}" CommandParameter="Баланс (Рекомендуется)" ToolTip="Применить профиль автоматического выбора и переключения серверов." />
-                                            <RadioButton Style="{StaticResource FilterChipButton}" Content="🚀 Минимальный пинг"
+                                                         Command="{Binding SelectAutomationPresetCommand}" CommandParameter="Баланс (Рекомендуется)"
+                                                         ToolTip="Оптимальный баланс между низким пингом и стабильностью (порог сбоев: 3, удержание: 3 мин)" />
+                                            <RadioButton Style="{StaticResource FilterChipButton}" Content="🚀 Минимальный пинг" Margin="0,0,6,6"
                                                          GroupName="AutomationPreset"
                                                          IsChecked="{Binding SelectedAutomationPreset, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Минимальный пинг}"
-                                                         Command="{Binding SelectAutomationPresetCommand}" CommandParameter="Минимальный пинг" ToolTip="Применить профиль автоматического выбора и переключения серверов." />
-                                            <RadioButton Style="{StaticResource FilterChipButton}" Content="🛡️ Максимальная стабильность"
+                                                         Command="{Binding SelectAutomationPresetCommand}" CommandParameter="Минимальный пинг"
+                                                         ToolTip="Приоритет наименьшей задержке (80% вес пинга, быстрый failover после 2 сбоев, без непроверенных узлов)" />
+                                            <RadioButton Style="{StaticResource FilterChipButton}" Content="🛡️ Максимальная стабильность" Margin="0,0,6,6"
                                                          GroupName="AutomationPreset"
                                                          IsChecked="{Binding SelectedAutomationPreset, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Максимальная стабильность}"
-                                                         Command="{Binding SelectAutomationPresetCommand}" CommandParameter="Максимальная стабильность" ToolTip="Применить профиль автоматического выбора и переключения серверов." />
-                                        </StackPanel>
+                                                         Command="{Binding SelectAutomationPresetCommand}" CommandParameter="Максимальная стабильность"
+                                                         ToolTip="Приоритет надёжности (80% вес стабильности, высокий порог достоверности 50%, удержание 5 мин)" />
+                                            <RadioButton Style="{StaticResource FilterChipButton}" Content="🎛️ Ручной режим" Margin="0,0,0,6"
+                                                         GroupName="AutomationPreset"
+                                                         IsChecked="{Binding SelectedAutomationPreset, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Ручной}"
+                                                         Command="{Binding SelectAutomationPresetCommand}" CommandParameter="Ручной"
+                                                         ToolTip="Отключает проактивное авто-переключение по задержке — используется выбранный узел до явного сбоя" />
+                                        </WrapPanel>
 
                                         <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Автоматический выбор наилучшего сервера при старте" IsChecked="{Binding AutoSelectEnabled}" Margin="0,0,0,12" ToolTip="Разрешить автоматике выбирать подходящий сервер при старте." />
-                                        <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Плавное переключение при сбое активного узла" IsChecked="{Binding AutoFailoverEnabled}" Margin="0,0,0,12" ToolTip="Разрешить автоматике выбирать резервный сервер при сбое соединения." />
+                                        <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Плавное переключение при сбое или высокой задержке активного узла" IsChecked="{Binding AutoFailoverEnabled}" Margin="0,0,0,12" ToolTip="Автоматически переключаться на резервный сервер при сбое или деградации соединения." />
                                         <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Запускать RealPing после обновления подписки" IsChecked="{Binding TestNewNodesAfterUpdate}" Margin="0,0,0,12" ToolTip="Проверять доступность новых серверов после загрузки подписки." />
-                                        <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Фоновая проверка серверов" IsChecked="{Binding BackgroundHealthEnabled}" Margin="0,0,0,12" ToolTip="Периодически проверять серверы в фоне для поддержания актуальных оценок." />
+                                        <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Фоновая проверка серверов каждые 15 минут" IsChecked="{Binding BackgroundHealthEnabled}" Margin="0,0,0,12" ToolTip="Периодически проверять серверы в фоне для поддержания актуальных оценок без нагрузки на сеть." />
                                         <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Исключать недоступные серверы из автоматического выбора" IsChecked="{Binding ExcludeDeadFromAuto}" Margin="0,0,0,12" ToolTip="Не выбирать недоступные серверы при автоматическом подключении." />
                                         <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Удалять недоступные серверы после завершения проверки" IsChecked="{Binding AutoPurgeDeadOnTest}" Margin="0,0,0,12"
                                                   ToolTip="Удаляются серверы с неудачным RealPing. Отмена, сбой ядра или локальной сети не приводят к удалению. Активный сервер сохраняется." />
@@ -2646,6 +2936,8 @@
                                                 Command="{Binding CheckCoreUpdatesCommand}" Content="Проверить" ToolTip="Проверить доступные версии без установки" />
                                     </WrapPanel>
                                 </Grid>
+                                <ProgressBar Height="3" IsIndeterminate="True" Foreground="{DynamicResource BrushAccentPrimary}" Background="Transparent" BorderThickness="0" Margin="0,-6,0,10"
+                                             Visibility="{Binding IsCoreMaintenanceRunning, Converter={StaticResource BoolToVisConverter}}" />
 
                                 <!-- Filter Chips for Cores -->
                                 <WrapPanel Orientation="Horizontal" Margin="0,0,0,12">
@@ -2713,7 +3005,8 @@
                                                                 </Button>
                                                                 <Button Style="{StaticResource SecondaryButton}" Height="32" Width="32" Padding="0" Margin="4,0,0,0"
                                                                         Command="{Binding DataContext.RollbackCoreCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                                                        CommandParameter="{Binding}" IsEnabled="{Binding CanRollback}" ToolTip="Вернуть предыдущую проверенную версию">
+                                                                        CommandParameter="{Binding}" IsEnabled="{Binding CanRollback}"
+                                                                        ToolTip="Вернуть предыдущую проверенную версию. Доступно, если установлена резервная версия." ToolTipService.ShowOnDisabled="True">
                                                                     <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7A7;" FontSize="12" />
                                                                 </Button>
                                                             </StackPanel>
@@ -2813,10 +3106,9 @@
                                                     Command="{Binding BackupDatabaseCommand}" Content="Бэкап БД" ToolTip="Создать отдельный снимок базы данных в папке резервных копий." />
                                             <Button Style="{StaticResource PrimaryButton}" Height="32" Padding="12,0" Margin="0,0,8,8"
                                                     Command="{Binding ExportDiagnosticsCommand}" Content="Собрать диагностику" ToolTip="Сохранить архив диагностики подключения в папке данных приложения." />
-                                            <Button Style="{StaticResource PrimaryButton}" Height="32" Padding="14,0" Margin="0,0,8,8"
-                                                    Background="#DC2626" BorderBrush="#EF4444"
+                                            <Button Style="{StaticResource DangerButton}" Height="32" Padding="14,0" Margin="0,0,8,8"
                                                     Command="{Binding EmergencyNetworkResetCommand}" Content="🛠️ Экстренный ремонт сети"
-                                                    ToolTip="Сбросить системный прокси Windows, очистить DNS-кэш и завершить зависшие сетевые процессы" />
+                                                    ToolTip="Сбросить системный прокси Windows, очистить DNS-кэш, снять правила Privacy Lock и остановить процессы VPN" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
@@ -2949,31 +3241,47 @@
                     <TextBlock Text="Название подписки" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,4" />
                     <TextBox x:Name="SubscriptionNameBox" Style="{StaticResource ModernTextBox}" Height="34" Margin="0,0,0,12"
                              AutomationProperties.Name="Название подписки"
-                             Text="{Binding NewSubName, UpdateSourceTrigger=PropertyChanged}" />
+                             ToolTip="Необязательное имя для удобного отображения в списке подписок (Enter — сохранить)"
+                             Text="{Binding NewSubName, UpdateSourceTrigger=PropertyChanged}">
+                        <TextBox.InputBindings>
+                            <KeyBinding Key="Return" Command="{Binding AddSubscriptionCommand}" />
+                        </TextBox.InputBindings>
+                    </TextBox>
 
                     <TextBlock Text="URL подписки" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,4" />
                     <TextBox Style="{StaticResource ModernTextBox}" Height="34" Margin="0,0,0,14"
-                             AutomationProperties.Name="URL подписки" ToolTip="Полный адрес подписки: https://… или http://…"
-                             Text="{Binding NewSubUrl, UpdateSourceTrigger=PropertyChanged}" />
+                             AutomationProperties.Name="URL подписки" ToolTip="Полный адрес подписки: https://… или http://… (Enter — сохранить и загрузить)"
+                             Text="{Binding NewSubUrl, UpdateSourceTrigger=PropertyChanged}">
+                        <TextBox.InputBindings>
+                            <KeyBinding Key="Return" Command="{Binding AddSubscriptionCommand}" />
+                        </TextBox.InputBindings>
+                    </TextBox>
 
                     <TextBlock Text="Авто-обновление (в минутах, 0 = только вручную)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,4" />
                     <TextBox x:Name="SubscriptionIntervalBox" Style="{StaticResource ModernTextBox}" Height="34" Margin="0,0,0,14"
                              AutomationProperties.Name="Интервал обновления подписки в минутах"
-                             ToolTip="0 — вручную. Максимум 525600 минут (один год)."
-                             Text="{Binding NewSubUpdateIntervalMinutes, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+                             ToolTip="0 — только вручную. Максимум 525600 минут (один год)."
+                             Text="{Binding NewSubUpdateIntervalMinutes, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}">
+                        <TextBox.InputBindings>
+                            <KeyBinding Key="Return" Command="{Binding AddSubscriptionCommand}" />
+                        </TextBox.InputBindings>
+                    </TextBox>
 
                     <TextBlock Text="Способ загрузки (Fetch Mode)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,6" />
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
                         <RadioButton Style="{StaticResource FilterChipButton}" Content="⚡ Авто (Auto)" Margin="0,0,6,0"
                                      GroupName="SubFetchMode"
+                                     ToolTip="Автоматически попробовать напрямую, а при неудаче — через активный VPN"
                                      IsChecked="{Binding NewSubFetchMode, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Auto}"
                                      Command="{Binding SelectSubFetchModeCommand}" CommandParameter="Auto" />
                         <RadioButton Style="{StaticResource FilterChipButton}" Content="🌐 Напрямую (Direct)" Margin="0,0,6,0"
                                      GroupName="SubFetchMode"
+                                     ToolTip="Загружать подписку напрямую через провайдера без использования VPN"
                                      IsChecked="{Binding NewSubFetchMode, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Direct}"
                                      Command="{Binding SelectSubFetchModeCommand}" CommandParameter="Direct" />
                         <RadioButton Style="{StaticResource FilterChipButton}" Content="🛡️ Через VPN (Proxy)"
                                      GroupName="SubFetchMode"
+                                     ToolTip="Загружать подписку только через активный VPN-туннель (если сайт заблокирован)"
                                      IsChecked="{Binding NewSubFetchMode, Mode=OneWay, Converter={StaticResource ScreenToBool}, ConverterParameter=Proxy}"
                                      Command="{Binding SelectSubFetchModeCommand}" CommandParameter="Proxy" />
                     </StackPanel>
@@ -2990,13 +3298,17 @@
 
                     <TextBlock Text="{Binding SubscriptionFormError}" TextWrapping="Wrap" Foreground="#F87171"
                                FontSize="12" Margin="0,0,0,8" AutomationProperties.LiveSetting="Assertive" />
-                    <TextBlock Text="Сохранение и загрузка подписки…" FontSize="12" Margin="0,0,0,8"
-                               Foreground="{DynamicResource BrushAccentLight}"
-                               Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisConverter}}" />
+                    <StackPanel Margin="0,0,0,8" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisConverter}}">
+                        <TextBlock Text="Сохранение и загрузка подписки…" FontSize="12" Margin="0,0,0,6"
+                                   Foreground="{DynamicResource BrushAccentLight}" />
+                        <ProgressBar Height="3" IsIndeterminate="True" Foreground="{DynamicResource BrushAccentPrimary}" Background="{DynamicResource BrushSurfaceSecondary}" BorderThickness="0" />
+                    </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}">
                         <Button Style="{StaticResource SecondaryButton}" Height="34" Padding="14,0" Content="Отмена" Margin="0,0,8,0"
+                                ToolTip="Закрыть окно без сохранения (Esc)"
                                 Command="{Binding CloseAddSubModalCommand}" />
                         <Button Style="{StaticResource PrimaryButton}" Height="34" Padding="18,0" Content="{Binding SubModalSubmitText}"
+                                ToolTip="Сохранить подписку и сразу загрузить список серверов (Enter)"
                                 IsEnabled="{Binding ElementName=SubscriptionIntervalBox, Path=(Validation.HasError), Converter={StaticResource InverseBool}}"
                                 Command="{Binding AddSubscriptionCommand}" />
                     </StackPanel>
@@ -3057,45 +3369,53 @@
                 <StackPanel>
                     <TextBlock Text="Информация о сервере" Style="{StaticResource TextPageTitle}" Margin="0,0,0,14" />
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="Имя: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailRemark}" FontFamily="Segoe UI Emoji, Segoe UI" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Имя:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailRemark}" FontFamily="Segoe UI Emoji, Segoe UI" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" TextWrapping="Wrap" />
+                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="Адрес: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailAddress}" FontSize="12" Foreground="{DynamicResource BrushTextPrimary}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Адрес:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailAddress}" FontSize="12" Foreground="{DynamicResource BrushTextPrimary}" TextWrapping="Wrap" />
+                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="Протокол: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailProtocol}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Протокол:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailProtocol}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" TextWrapping="Wrap" />
+                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="Пинг: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailMedian}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushSuccess}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Пинг:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailMedian}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushSuccess}" />
+                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="P95 задержка: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailP95}" FontSize="12" Foreground="{DynamicResource BrushTextPrimary}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="P95 задержка:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailP95}" FontSize="12" Foreground="{DynamicResource BrushTextPrimary}" />
+                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="Джиттер: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailJitter}" FontSize="12" Foreground="{DynamicResource BrushTextPrimary}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Джиттер:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailJitter}" FontSize="12" Foreground="{DynamicResource BrushTextPrimary}" />
+                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="Скорость: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailSpeed}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Скорость:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailSpeed}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
+                    </Grid>
 
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <TextBlock Text="Статус: " FontSize="12" Foreground="{DynamicResource BrushTextMuted}" Width="90" />
-                        <TextBlock Text="{Binding SelectedNodeDetailStatus}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" />
-                    </StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="100" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Статус:" FontSize="12" Foreground="{DynamicResource BrushTextMuted}" />
+                        <TextBlock Grid.Column="1" Text="{Binding SelectedNodeDetailStatus}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" TextWrapping="Wrap" />
+                    </Grid>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
                         <Button Style="{StaticResource SecondaryButton}" Height="32" Padding="12,0" Margin="0,0,8,0"
@@ -3105,6 +3425,7 @@
                                 Content="⚡ Подключить"
                                 Command="{Binding ConnectSelectedDetailNodeCommand}" ToolTip="Подключиться к этому серверу" />
                         <Button Style="{StaticResource SecondaryButton}" Height="32" Padding="14,0" Content="Закрыть"
+                                ToolTip="Закрыть окно информации о сервере (Esc)"
                                 Command="{Binding CloseNodeDetailCommand}" />
                     </StackPanel>
                 </StackPanel>
@@ -3221,7 +3542,51 @@
                                 </TextBlock>
                             </Grid>
 
-                            <!-- 4. Privacy Lock (WFP Kill-Switch) -->
+                            <!-- 4. Entry Node Connected -->
+                            <Grid Margin="0,0,0,8">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="🌐 Входной VPN-узел:" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
+                                    <TextBlock Text="{Binding PrivateRouteDiagnosticsReport.EntryNodeSummary, FallbackValue='Ожидание подключения', TargetNullValue='Ожидание подключения'}" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5" TextTrimming="CharacterEllipsis" MaxWidth="220" />
+                                </StackPanel>
+                                <TextBlock HorizontalAlignment="Right" FontSize="12" FontWeight="Bold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="Ожидание" />
+                                            <Setter Property="Foreground" Value="{DynamicResource BrushTextMuted}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding PrivateRouteDiagnosticsReport.EntryConnected}" Value="True">
+                                                    <Setter Property="Text" Value="OK" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource BrushSuccess}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+
+                            <!-- 5. Tor Bootstrapped -->
+                            <Grid Margin="0,0,0,8">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="🔥 Цепь Tor (Bootstrap):" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
+                                    <TextBlock Text="Построение 3-прыжковой цепи (100%)" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5" />
+                                </StackPanel>
+                                <TextBlock HorizontalAlignment="Right" FontSize="12" FontWeight="Bold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="Ожидание" />
+                                            <Setter Property="Foreground" Value="{DynamicResource BrushTextMuted}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding PrivateRouteDiagnosticsReport.TorBootstrapped}" Value="True">
+                                                    <Setter Property="Text" Value="OK" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource BrushSuccess}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+
+                            <!-- 6. Privacy Lock (WFP Kill-Switch) -->
                             <Grid Margin="0,0,0,8">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="🛡️ Privacy Lock (Kill Switch):" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
@@ -3243,11 +3608,11 @@
                                 </TextBlock>
                             </Grid>
 
-                            <!-- 5. DNS Protection -->
+                            <!-- 7. DNS Protection -->
                             <Grid Margin="0,0,0,8">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="🔒 Защита DNS:" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
-                                    <TextBlock Text="DNS detoured exclusively to Tor" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5" />
+                                    <TextBlock Text="DNS направляется только через Tor" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5" />
                                 </StackPanel>
                                 <TextBlock HorizontalAlignment="Right" FontSize="12" FontWeight="Bold">
                                     <TextBlock.Style>
@@ -3265,11 +3630,11 @@
                                 </TextBlock>
                             </Grid>
 
-                            <!-- 6. Tor Circuit & Exit -->
+                            <!-- 8. Tor Circuit & Exit IP -->
                             <Grid Margin="0,0,0,8">
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="🌐 Выходной IP Tor:" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
-                                    <TextBlock Text="{Binding PrivateRouteDiagnosticsReport.ExitIp, FallbackValue='—'}" Foreground="{DynamicResource BrushSuccess}" FontWeight="SemiBold" FontSize="12" />
+                                    <TextBlock Text="🌍 Выходной IP Tor:" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
+                                    <TextBlock Text="{Binding PrivateRouteDiagnosticsReport.ExitIp, FallbackValue='—', TargetNullValue='—'}" Foreground="{DynamicResource BrushSuccess}" FontWeight="SemiBold" FontSize="12" />
                                 </StackPanel>
                                 <TextBlock HorizontalAlignment="Right" FontSize="12" FontWeight="Bold">
                                     <TextBlock.Style>
@@ -3287,11 +3652,22 @@
                                 </TextBlock>
                             </Grid>
 
-                            <!-- 7. Tor Verification -->
-                            <Grid>
+                            <!-- 9. Tor Verification -->
+                            <Grid Margin="0,0,0,8">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="✅ Верификация Tor:" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
-                                    <TextBlock Text="check.torproject.org / Cloudflare" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5" />
+                                    <TextBlock Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="check.torproject.org / Cloudflare" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding PrivateRouteDiagnosticsReport.TorProjectConfirmed}" Value="True">
+                                                        <Setter Property="Text" Value="Подтверждено check.torproject.org" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </StackPanel>
                                 <TextBlock HorizontalAlignment="Right" FontSize="12" FontWeight="Bold">
                                     <TextBlock.Style>
@@ -3308,14 +3684,61 @@
                                     </TextBlock.Style>
                                 </TextBlock>
                             </Grid>
+
+                            <!-- 10. Overall Route Integrity -->
+                            <Grid>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="🧩 Целостность маршрута:" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" FontSize="12" Width="200" />
+                                    <TextBlock Text="Полная изоляция fail-closed без утечек" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5" />
+                                </StackPanel>
+                                <TextBlock HorizontalAlignment="Right" FontSize="12" FontWeight="Bold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="Ожидание" />
+                                            <Setter Property="Foreground" Value="{DynamicResource BrushTextMuted}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding PrivateRouteDiagnosticsReport.RouteIntegrityOk}" Value="True">
+                                                    <Setter Property="Text" Value="OK" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource BrushSuccess}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+
+                            <Border Background="#20EF4444" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,12,0,0"
+                                    Visibility="{Binding HasDiagnosticFailures, Converter={StaticResource BoolToVisConverter}}">
+                                <ItemsControl ItemsSource="{Binding PrivateRouteDiagnosticsReport.Failures}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding StringFormat='✕ {0}'}" Foreground="#FCA5A5" FontSize="11.5" TextWrapping="Wrap" Margin="0,2" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+
+                            <Border Background="#20F59E0B" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,8,0,0"
+                                    Visibility="{Binding HasDiagnosticWarnings, Converter={StaticResource BoolToVisConverter}}">
+                                <ItemsControl ItemsSource="{Binding PrivateRouteDiagnosticsReport.Warnings}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding StringFormat='⚠ {0}'}" Foreground="#FDE68A" FontSize="11.5" TextWrapping="Wrap" Margin="0,2" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
                         </StackPanel>
                     </Border>
                     </ScrollViewer>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Style="{StaticResource SecondaryButton}" Height="34" Padding="16,0" Content="Повторить тест" Margin="0,0,8,0"
+                                IsEnabled="{Binding IsDiagnosticsRunning, Converter={StaticResource InverseBool}}"
+                                ToolTip="Повторно запустить живую 10-точечную диагностику Private Route."
                                 Command="{Binding RunPrivateRouteDiagnosticsCommand}" />
                         <Button Style="{StaticResource PrimaryButton}" Height="34" Padding="20,0" Content="Закрыть"
+                                ToolTip="Закрыть окно диагностики Private Route (Esc)."
                                 Command="{Binding CloseDiagnosticModalCommand}" />
                     </StackPanel>
                 </StackPanel>
@@ -3329,7 +3752,7 @@
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,24">
-                        <Button DockPanel.Dock="Right" Style="{StaticResource HomeQuietButton}" Width="30" Height="30" Padding="8" Command="{Binding CloseNotificationCenterCommand}" AutomationProperties.Name="Закрыть центр уведомлений"><Path Data="M 0,0 L 10,10 M 10,0 L 0,10" Width="10" Height="10" Stroke="{DynamicResource BrushTextSecondary}" StrokeThickness="1.5" /></Button>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource HomeQuietButton}" Width="30" Height="30" Padding="8" Command="{Binding CloseNotificationCenterCommand}" ToolTip="Закрыть панель уведомлений (Esc)" AutomationProperties.Name="Закрыть центр уведомлений"><Path Data="M 0,0 L 10,10 M 10,0 L 0,10" Width="10" Height="10" Stroke="{DynamicResource BrushTextSecondary}" StrokeThickness="1.5" /></Button>
                         <StackPanel><TextBlock Text="Уведомления" FontSize="20" FontWeight="SemiBold" /><TextBlock Text="Последние события VPN" FontSize="12" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,6,0,0" /></StackPanel>
                     </DockPanel>
                     <TextBlock Grid.Row="1" Text="Пока нет уведомлений" FontSize="14" Foreground="{DynamicResource BrushTextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -3352,7 +3775,18 @@
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
                                     </ScrollViewer>
-                    <Button Grid.Row="2" Style="{StaticResource HomeQuietButton}" Content="Очистить историю" Command="{Binding ClearNotificationsCommand}" HorizontalAlignment="Left" Margin="0,16,0,0" Padding="0,8" />
+                    <Button Grid.Row="2" Content="Очистить историю" Command="{Binding ClearNotificationsCommand}" ToolTip="Удалить все записи из истории уведомлений" HorizontalAlignment="Left" Margin="0,16,0,0" Padding="0,8">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource HomeQuietButton}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Notifications.Count}" Value="0">
+                                        <Setter Property="IsEnabled" Value="False" />
+                                        <Setter Property="Opacity" Value="0.4" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                 </Grid>
             </Border>
         </Grid>
@@ -3368,11 +3802,11 @@
                 <StackPanel Grid.Column="1" Margin="0,0,10,0">
                     <TextBlock Text="{Binding ToastTitle}" Foreground="{DynamicResource BrushTextPrimary}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" />
                     <TextBlock Text="{Binding ToastMessage}" Foreground="{DynamicResource BrushTextSecondary}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0" />
-                    <Button Content="Открыть настройки" Command="{Binding NavigateCommand}" CommandParameter="Settings" HorizontalAlignment="Left" Margin="0,8,0,0" Padding="10,4">
+                    <Button Content="Открыть настройки" Command="{Binding OpenSettingsFromToastCommand}" HorizontalAlignment="Left" Margin="0,8,0,0" Padding="10,4" ToolTip="Закрыть уведомление и перейти в настройки">
                         <Button.Style><Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}"><Setter Property="Visibility" Value="Collapsed" /><Style.Triggers><DataTrigger Binding="{Binding ToastSeverity}" Value="{x:Static vm:NotificationSeverity.Error}"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers></Style></Button.Style>
                     </Button>
                 </StackPanel>
-                <Button Grid.Column="2" Content="×" Command="{Binding DismissToastCommand}" Style="{StaticResource SecondaryButton}" Padding="6,2" VerticalAlignment="Top" AutomationProperties.Name="Закрыть уведомление" />
+                <Button Grid.Column="2" Content="×" Command="{Binding DismissToastCommand}" Style="{StaticResource SecondaryButton}" Padding="6,2" VerticalAlignment="Top" ToolTip="Закрыть уведомление" AutomationProperties.Name="Закрыть уведомление" />
             </Grid>
         </Border>
     </Grid>

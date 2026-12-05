@@ -16,117 +16,141 @@ public class ApplicationDiscoveryService : IApplicationDiscoveryService
 
     public Task<IReadOnlyList<DiscoveredApplication>> GetRunningApplicationsAsync(CancellationToken ct = default)
     {
-        var result = new List<DiscoveredApplication>();
-        var seenProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        Process[]? processes = null;
-        try
+        return Task.Run<IReadOnlyList<DiscoveredApplication>>(() =>
         {
-            processes = Process.GetProcesses();
-            foreach (var proc in processes)
+            var byExe = new Dictionary<string, DiscoveredApplication>(StringComparer.OrdinalIgnoreCase);
+
+            Process[]? processes = null;
+            try
             {
-                if (ct.IsCancellationRequested) break;
-
-                try
+                processes = Process.GetProcesses();
+                foreach (var proc in processes)
                 {
-                    var procName = proc.ProcessName;
-                    if (string.IsNullOrWhiteSpace(procName)) continue;
-                    if (IsSystemProcess(procName)) continue;
-
-                    var exeName = $"{procName}.exe";
-                    if (seenProcesses.Contains(exeName)) continue;
-
-                    string? mainModulePath = null;
-                    string displayName = proc.MainWindowTitle;
+                    if (ct.IsCancellationRequested) break;
 
                     try
                     {
-                        mainModulePath = proc.MainModule?.FileName;
+                        var procName = proc.ProcessName;
+                        if (string.IsNullOrWhiteSpace(procName) || IsSystemProcess(procName)) continue;
+
+                        var exeName = $"{procName}.exe";
+                        string displayName = proc.MainWindowTitle;
+                        string? mainModulePath = null;
+                        try { mainModulePath = proc.MainModule?.FileName; } catch { }
+
+                        if (byExe.TryGetValue(exeName, out var existing))
+                        {
+                            // Upgrade generic process-name title if another process with same exe has an active window title
+                            if (string.Equals(existing.DisplayName, procName, StringComparison.OrdinalIgnoreCase)
+                                && !string.IsNullOrWhiteSpace(displayName))
+                            {
+                                existing.DisplayName = displayName;
+                            }
+                            if (string.IsNullOrWhiteSpace(existing.ExecutablePath) && !string.IsNullOrWhiteSpace(mainModulePath))
+                            {
+                                existing.ExecutablePath = mainModulePath;
+                            }
+                            continue;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(displayName))
+                        {
+                            displayName = procName;
+                        }
+
+                        byExe[exeName] = new DiscoveredApplication
+                        {
+                            ExecutableName = exeName,
+                            DisplayName = displayName,
+                            ExecutablePath = mainModulePath,
+                            Category = CategorizeProcess(procName),
+                            IsRunning = true
+                        };
                     }
-                    catch
-                    {
-                        // Some system or elevated processes may deny MainModule access
-                    }
-
-                    if (string.IsNullOrWhiteSpace(displayName))
-                    {
-                        displayName = procName;
-                    }
-
-                    seenProcesses.Add(exeName);
-                    result.Add(new DiscoveredApplication
-                    {
-                        ExecutableName = exeName,
-                        DisplayName = displayName,
-                        ExecutablePath = mainModulePath,
-                        Category = CategorizeProcess(procName),
-                        IsRunning = true
-                    });
-                }
-                catch
-                {
-                    // Process might have terminated between enumeration
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to enumerate all running processes for application discovery");
-        }
-        finally
-        {
-            if (processes != null)
-            {
-                foreach (var p in processes)
-                {
-                    try { p.Dispose(); } catch { }
-                }
-            }
-        }
-
-        return Task.FromResult<IReadOnlyList<DiscoveredApplication>>(result.OrderBy(a => a.DisplayName).ToList());
-    }
-
-    public Task<IReadOnlyList<DiscoveredApplication>> GetInstalledApplicationsAsync(CancellationToken ct = default)
-    {
-        var result = new List<DiscoveredApplication>();
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        var startMenuPaths = new[]
-        {
-            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows\Start Menu\Programs")
-        };
-
-        foreach (var dir in startMenuPaths.Where(Directory.Exists))
-        {
-            try
-            {
-                var shortcuts = Directory.GetFiles(dir, "*.lnk", SearchOption.AllDirectories);
-                foreach (var shortcut in shortcuts)
-                {
-                    var name = Path.GetFileNameWithoutExtension(shortcut);
-                    if (seenNames.Contains(name) || IsSystemShortcut(name)) continue;
-
-                    seenNames.Add(name);
-                    result.Add(new DiscoveredApplication
-                    {
-                        DisplayName = name,
-                        ExecutableName = $"{name}.exe",
-                        Category = CategorizeShortcut(name),
-                        IsRunning = false
-                    });
+                    catch { }
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Error scanning Start menu folder '{Dir}'", dir);
+                _logger.LogWarning(ex, "Failed to enumerate all running processes for application discovery");
+            }
+            finally
+            {
+                if (processes != null)
+                {
+                    foreach (var p in processes)
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+
+            return byExe.Values.OrderBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+        }, ct);
+    }
+
+    public Task<IReadOnlyList<DiscoveredApplication>> GetInstalledApplicationsAsync(CancellationToken ct = default)
+    {
+        return Task.Run<IReadOnlyList<DiscoveredApplication>>(() =>
+        {
+            var wellKnownByTitle = GetWellKnownApplicationsAsync(ct).GetAwaiter().GetResult()
+                .ToDictionary(w => w.DisplayName, StringComparer.OrdinalIgnoreCase);
+
+            var result = new List<DiscoveredApplication>();
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var startMenuPaths = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Start Menu\Programs"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\Windows\Start Menu\Programs")
+            };
+
+            foreach (var dir in startMenuPaths.Where(Directory.Exists))
+            {
+                if (ct.IsCancellationRequested) break;
+                try
+                {
+                    var shortcuts = Directory.GetFiles(dir, "*.lnk", SearchOption.AllDirectories);
+                    foreach (var shortcut in shortcuts)
+                    {
+                        var name = Path.GetFileNameWithoutExtension(shortcut);
+                        if (seenNames.Contains(name) || IsSystemShortcut(name)) continue;
+
+                        seenNames.Add(name);
+                        var resolvedExe = TryResolveKnownExeName(name, wellKnownByTitle) ?? $"{name}.exe";
+                        result.Add(new DiscoveredApplication
+                        {
+                            DisplayName = name,
+                            ExecutableName = resolvedExe,
+                            Category = CategorizeShortcut(name),
+                            IsRunning = false
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Error scanning Start menu folder '{Dir}'", dir);
+                }
+            }
+
+            return result.OrderBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+        }, ct);
+    }
+
+    private static string? TryResolveKnownExeName(string shortcutTitle, IReadOnlyDictionary<string, DiscoveredApplication> wellKnown)
+    {
+        if (wellKnown.TryGetValue(shortcutTitle, out var exact)) return exact.ExecutableName;
+        foreach (var pair in wellKnown)
+        {
+            if (shortcutTitle.Contains(pair.Key, StringComparison.OrdinalIgnoreCase)
+                || pair.Key.Contains(shortcutTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value.ExecutableName;
             }
         }
-
-        return Task.FromResult<IReadOnlyList<DiscoveredApplication>>(result.OrderBy(a => a.DisplayName).ToList());
+        return null;
     }
 
     public Task<IReadOnlyList<DiscoveredApplication>> GetWellKnownApplicationsAsync(CancellationToken ct = default)

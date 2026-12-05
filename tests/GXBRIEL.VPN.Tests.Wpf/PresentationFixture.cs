@@ -17,7 +17,8 @@ internal static class PresentationFixture
         foreach (var field in typeof(MainViewModel).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
         {
             if (field.FieldType == typeof(string)) field.SetValue(model, string.Empty);
-            if (field.FieldType.IsGenericType && field.FieldType.GetGenericTypeDefinition() == typeof(ObservableCollection<>))
+            if (field.FieldType.IsGenericType && field.FieldType.GetGenericTypeDefinition() is var collectionType
+                && (collectionType == typeof(ObservableCollection<>) || collectionType == typeof(BatchObservableCollection<>)))
                 field.SetValue(model, Activator.CreateInstance(field.FieldType));
         }
         Set(model, "_isLoadingPreferences", true);
@@ -26,6 +27,7 @@ internal static class PresentationFixture
         Set(model, "_selectedFilterChip", "All");
         Set(model, "_currentSortColumn", "Default");
         Set(model, "_currentSortDirection", "Ascending");
+        Set(model, "_trafficTelemetryProvider", new GXBRIEL.VPN.Application.Telemetry.TrafficTelemetryProvider());
         Set(model, "_interfaceScalePercent", 100);
         model.InterfaceScaleOptions.Add(100);
         model.InterfaceScaleOptions.Add(125);

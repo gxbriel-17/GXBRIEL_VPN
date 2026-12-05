@@ -125,12 +125,16 @@ public sealed partial class MainViewModel
     public string HomeCaptionText => IsConnectionCancellationRequested || IsConnectionStopping ? "Дождитесь завершения"
         : IsConnectionStartPending ? "Нажмите, чтобы отменить"
         : IsConnected ? "Нажмите, чтобы отключиться"
-        : IsConnecting ? "Устанавливаем соединение" : DashboardBlocked || IsPrivateRouteBlocked ? "Проверьте подключение и сервер" : "Нажмите кнопку для подключения";
+        : IsConnecting ? "Устанавливаем соединение"
+        : DashboardBlocked || IsPrivateRouteBlocked ? "Нажмите кнопку или «Снять блокировку», чтобы отключить"
+        : "Нажмите кнопку для подключения";
 
     public string HomePowerHint => IsConnectionCancellationRequested ? "Отменяем подключение…"
         : IsConnectionStopping ? "Отключаем VPN…"
         : IsConnectionStartPending ? "Отменить подключение"
-        : IsConnected || IsKillSwitchActive || IsConnecting ? "Отключить VPN" : "Подключить VPN";
+        : IsConnected || IsKillSwitchActive || IsConnecting || (IsPrivateRouteMode && (IsPrivateRouteBlocked || PrivateRoutePrivacyLockActive))
+            ? (IsPrivateRouteMode ? "Отключить Private Route" : "Отключить VPN")
+            : (IsPrivateRouteMode ? "Запустить Private Route (VPN + Tor)" : "Подключить VPN");
     public string HomeConnectionModeText => ConnectionMode == ConnectionMode.Tun ? "TUN" : "Прокси";
     public string HomeServerHint => $"{ServerNodeLabel}\n{ServerProtocolLabel} · {ServerLatencyLabel}";
     public string HomeLockCaption => IsPrivateRouteMode ? "Изоляция маршрута" : "Защита при разрыве";
@@ -167,7 +171,10 @@ public sealed partial class MainViewModel
         if (e.PropertyName is nameof(IsBusy) or nameof(IsConnecting) or nameof(IsAnyTestingRunning)
             or nameof(IsConnectionStartPending) or nameof(IsConnectionStopping))
             ScheduleSubscriptionChecks();
-        if (e.PropertyName == nameof(IsAnyTestingRunning))
+        if (e.PropertyName is nameof(IsBusy) or nameof(IsConnecting) or nameof(IsAnyTestingRunning)
+            or nameof(IsConnectionStartPending) or nameof(IsConnectionStopping) or nameof(IsCoreMaintenanceRunning))
+            SetProtectionModeCommand.NotifyCanExecuteChanged();
+        if (e.PropertyName is nameof(IsAnyTestingRunning) or nameof(IsPrivateRouteBlocked) or nameof(IsPrivateRouteMode))
         {
             ToggleConnectionCommand.NotifyCanExecuteChanged();
             ConnectBestServerCommand.NotifyCanExecuteChanged();

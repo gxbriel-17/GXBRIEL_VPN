@@ -22,4 +22,45 @@ public static class RoutingDomainInput
         domain = value;
         return true;
     }
+
+    public static bool TryNormalizeExplainTarget(string? input, out string target)
+    {
+        target = string.Empty;
+        if (string.IsNullOrWhiteSpace(input)) return false;
+
+        var trimmed = input.Trim();
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host) &&
+            (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) || uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+        {
+            target = uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port}";
+            return true;
+        }
+
+        if (IPAddress.TryParse(trimmed, out var ip))
+        {
+            target = ip.ToString();
+            return true;
+        }
+
+        // [IPv6]:port
+        if (trimmed.StartsWith('[') && trimmed.Contains("]:"))
+        {
+            target = trimmed;
+            return true;
+        }
+
+        // host:port
+        if (trimmed.Count(c => c == ':') == 1)
+        {
+            var parts = trimmed.Split(':');
+            if (int.TryParse(parts[1], out var p) && p is > 0 and <= 65535 && TryNormalize(parts[0], out var normHost))
+            {
+                target = $"{normHost}:{p}";
+                return true;
+            }
+            return false;
+        }
+
+        return TryNormalize(trimmed, out target);
+    }
 }

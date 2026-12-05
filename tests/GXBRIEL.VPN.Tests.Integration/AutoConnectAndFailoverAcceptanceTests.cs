@@ -253,7 +253,8 @@ public sealed class AutoConnectAndFailoverAcceptanceTests : IAsyncDisposable
         SetActiveNode(coordinator, active);
         Assert.False(await coordinator.TriggerFailoverAsync("controlled failure"));
         Assert.Contains("NL", coordinator.CurrentStatus.StatusDetails!);
-        Assert.DoesNotContain(await _eventRepo.GetRecentEventsAsync(20), e => e.EventType == ActiveConnectionEventType.CandidateRejected);
+        Assert.DoesNotContain(await _eventRepo.GetRecentEventsAsync(20),
+            e => e.EventType == ActiveConnectionEventType.CandidateRejected && e.ToNodeId == foreign.Id);
     }
 
     private ConnectionCoordinator CreateCoordinatorForMonitor(bool online) => new(

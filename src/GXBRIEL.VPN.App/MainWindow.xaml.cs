@@ -764,20 +764,25 @@ public partial class MainWindow : Window
             if (modalOpen) return;
 
             if (Keyboard.Modifiers == ModifierKeys.Control && key == Key.F)
-
             {
-
                 e.Handled = true;
-
                 model.CurrentScreen = "Servers";
-
                 Dispatcher.InvokeAsync(() => { ServerSearchBox.Focus(); ServerSearchBox.SelectAll(); });
-
                 return;
-
             }
 
-            if (model.CurrentScreen != "Servers" || IsTextInputSource(e.OriginalSource as DependencyObject)) return;
+            if (IsTextInputSource(e.OriginalSource as DependencyObject)) return;
+
+            if (Keyboard.Modifiers == ModifierKeys.Control && key is Key.E or Key.R or Key.T)
+            {
+                e.Handled = true;
+                if (key == Key.E) ExecuteServerTestShortcut(vm => vm.TestPingAndSpeedCommand);
+                else if (key == Key.R) ExecuteServerTestShortcut(vm => vm.TestTcpPingBatchCommand);
+                else ExecuteServerTestShortcut(vm => vm.RunSpeedTestBatchCommand);
+                return;
+            }
+
+            if (model.CurrentScreen != "Servers") return;
 
             if (Keyboard.Modifiers != ModifierKeys.None && Keyboard.Modifiers != ModifierKeys.Control) return;
 
@@ -962,15 +967,13 @@ public partial class MainWindow : Window
                 }
 
                 if (vm.IsAddSubModalOpen)
-
                 {
-
                     e.Handled = true;
-
-                    vm.IsAddSubModalOpen = false;
-
+                    if (!vm.IsBusy)
+                    {
+                        vm.IsAddSubModalOpen = false;
+                    }
                     return;
-
                 }
 
                 if (vm.IsNodeDetailOpen)
@@ -1044,17 +1047,11 @@ public partial class MainWindow : Window
 
 
     private void AddSubModalBackdrop_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-
     {
-
-        if (e.OriginalSource == sender && DataContext is MainViewModel vm)
-
+        if (e.OriginalSource == sender && DataContext is MainViewModel vm && !vm.IsBusy)
         {
-
             vm.IsAddSubModalOpen = false;
-
         }
-
     }
 
 

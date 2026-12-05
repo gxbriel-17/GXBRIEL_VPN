@@ -98,6 +98,8 @@ public sealed class PrivateRouteCompatibilityEvaluator : IPrivateRouteCompatibil
             score += 20;
         else if (node.Protocol == ProxyProtocol.Shadowsocks)
             score += 15;
+        else if (node.Protocol is ProxyProtocol.Hysteria2 or ProxyProtocol.Tuic)
+            score += 2; // Prefer native TCP/TLS transports over QUIC when auto-selecting Tor entry nodes
 
         if (node.Transport == TransportType.Tcp)
             score += 5;

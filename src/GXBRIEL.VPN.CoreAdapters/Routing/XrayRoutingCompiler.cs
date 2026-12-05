@@ -28,13 +28,23 @@ public static class XrayRoutingCompiler
             .OrderByDescending(r => RoutingRuleOrder.Priority(r))
             .ToList();
 
+        var serviceOverrides = profile.ServiceOverrides
+            .Where(o => o.IsEnabled && !string.IsNullOrWhiteSpace(o.ServiceGroupId))
+            .GroupBy(o => o.ServiceGroupId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last().Target, StringComparer.OrdinalIgnoreCase);
+
         // Group consecutive rules with same target and priority band where appropriate
         foreach (var rule in activeRules)
         {
+            var effectiveTarget = (!rule.IsUserCustom && !string.IsNullOrWhiteSpace(rule.ServiceGroupId) &&
+                serviceOverrides.TryGetValue(rule.ServiceGroupId, out var overridden))
+                ? overridden
+                : rule.Target;
+
             var ruleNode = new JsonObject
             {
                 ["type"] = "field",
-                ["outboundTag"] = MapTargetToOutboundTag(rule.Target)
+                ["outboundTag"] = MapTargetToOutboundTag(effectiveTarget)
             };
 
             if (!string.IsNullOrWhiteSpace(rule.Port))

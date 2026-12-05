@@ -168,7 +168,7 @@ public sealed class HealthAggregator : IHealthAggregator
     {
         var windowSamples = samples.Where(s => s.SampledAt >= cutoff).ToList();
         if (windowSamples.Count == 0)
-            return 1.0; // Default prior assuming optimism until tested in window
+            return 0.65; // Neutral prior until tested in window
 
         var successes = windowSamples.Count(s => s.IsSuccess);
         return (double)successes / windowSamples.Count;

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Net.NetworkInformation;
 using GXBRIEL.VPN.Application.Contracts;
 using GXBRIEL.VPN.Domain.Enums;
+using GXBRIEL.VPN.Domain.Helpers;
 using GXBRIEL.VPN.Domain.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -23,6 +24,7 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
     private readonly IPortAllocator? _portAllocator;
     private readonly ISystemProxyManager? _proxyManager;
     private readonly IJobObjectFactory? _jobObjectFactory;
+    private readonly IHealthSampleRepository? _healthRepo;
     private readonly PrivateRouteOptions _options;
     private readonly ILogger<PrivateRouteOrchestrator>? _logger;
 
@@ -34,8 +36,40 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
     private IJobObject? _jobObject;
     private string? _activeConfigFile;
     private int _activeSocksPort = 17480;
+    private int _allocatedSocksPort;
     private bool _disposed;
+    private volatile bool _isUserRequestedStop;
+    private string? _countryFilter;
+    private string? _explicitNodeWarning;
+    private string? _cachedTorVersion;
+    private SemaphoreSlim? _lifecycleGate;
     private CancellationTokenSource? _connectionCts;
+
+    private SemaphoreSlim EnsureLifecycleGate()
+    {
+        if (_lifecycleGate != null) return _lifecycleGate;
+        var gate = new SemaphoreSlim(1, 1);
+        var existing = Interlocked.CompareExchange(ref _lifecycleGate, gate, null);
+        if (existing != null)
+        {
+            gate.Dispose();
+            return existing;
+        }
+        return gate;
+    }
+
+    public void SetCountryFilter(string? countryCode)
+    {
+        lock (_stateLock)
+        {
+            _countryFilter = string.IsNullOrWhiteSpace(countryCode) ? null : countryCode.Trim();
+        }
+    }
+
+    public void SetAllowLan(bool allowLan)
+    {
+        _options.AllowLan = allowLan;
+    }
 
     public event Action<PrivateRouteStatus>? StateChanged;
 
@@ -83,7 +117,8 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
         ISystemProxyManager? proxyManager = null,
         IJobObjectFactory? jobObjectFactory = null,
         PrivateRouteOptions? options = null,
-        ILogger<PrivateRouteOrchestrator>? logger = null)
+        ILogger<PrivateRouteOrchestrator>? logger = null,
+        IHealthSampleRepository? healthRepo = null)
     {
         _subscriptionRepo = subscriptionRepo;
         _compatibilityEvaluator = compatibilityEvaluator;
@@ -96,6 +131,7 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
         _portAllocator = portAllocator;
         _proxyManager = proxyManager;
         _jobObjectFactory = jobObjectFactory;
+        _healthRepo = healthRepo;
         try
         {
             _jobObject = _jobObjectFactory?.CreateJobObject();
@@ -110,20 +146,29 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
 
     public async Task StartAsync(string? entryNodeId = null, CancellationToken ct = default)
     {
-        _connectionCts?.Cancel();
-        _connectionCts?.Dispose();
-        _connectionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var token = _connectionCts.Token;
-
-        lock (_stateLock)
+        var gate = EnsureLifecycleGate();
+        await gate.WaitAsync(ct);
+        try
         {
-            if (_status.RecoveryAttempt == 0)
-            {
-                _failedNodeIds.Clear();
-            }
-        }
+            _isUserRequestedStop = false;
+            _connectionCts?.Cancel();
+            _connectionCts?.Dispose();
+            _connectionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var token = _connectionCts.Token;
 
-        await StartAttemptAsync(entryNodeId, token);
+            lock (_stateLock)
+            {
+                _status.RecoveryAttempt = 0;
+                _failedNodeIds.Clear();
+                _explicitNodeWarning = null;
+            }
+
+            await StartAttemptAsync(entryNodeId, token);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     // Retries share the connection token. Re-entering StartAsync would cancel it.
@@ -225,17 +270,35 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
             else
                 await _privacyLockService.EngageAsync(effectiveNode.Address, _options.AllowLan, token);
             lock (_stateLock) _status.PrivacyLockActive = _privacyLockService.IsActive;
+            if (!_privacyLockService.IsActive)
+            {
+                _logger?.LogWarning("Privacy Lock is inactive (requires administrator privileges for WFP firewall rules).");
+            }
+
+            if (_healthService is IPrivateRouteTargetAwareHealthService targetAware)
+            {
+                targetAware.UpdateKnownIps(effectiveNode.Address, null);
+            }
 
             // 4. Activate DNS Leak Guard
             await _dnsLeakGuard.ActivateAsync(token);
             lock (_stateLock) _status.DnsProtected = _dnsLeakGuard.IsActive;
 
             // 5. Build sing-box configuration
-            TransitionState(PrivateRouteState.StartingVpn, "Connecting to VPN entry node...");
+            TransitionState(PrivateRouteState.StartingVpn,
+                !string.IsNullOrWhiteSpace(_explicitNodeWarning)
+                    ? _explicitNodeWarning
+                    : "Подключение к входному VPN-узлу...");
             if (_portAllocator != null)
             {
+                if (_allocatedSocksPort > 0)
+                {
+                    try { _portAllocator.ReleasePorts(new[] { _allocatedSocksPort }); } catch { }
+                    _allocatedSocksPort = 0;
+                }
                 var ports = await _portAllocator.AllocatePortsAsync(1, token);
-                _activeSocksPort = ports.Count > 0 ? ports[0] : 17480;
+                _allocatedSocksPort = ports.Count > 0 ? ports[0] : 0;
+                _activeSocksPort = _allocatedSocksPort > 0 ? _allocatedSocksPort : 17480;
             }
             else
             {
@@ -341,12 +404,20 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
                 }
 
                 await CleanupFailedStartupAsync(CancellationToken.None);
-                TransitionError(PrivateRouteState.Blocked, PrivateRouteErrorCategory.TorRouteVerifyFailed, health.InternetFailureReason ?? "End-to-end verification failed.");
+                TransitionError(PrivateRouteState.Failed, PrivateRouteErrorCategory.TorRouteVerifyFailed, health.InternetFailureReason ?? "End-to-end verification failed.");
                 return;
             }
 
-            TransitionState(PrivateRouteState.VerifyingRoute, "Подтверждение Tor-выхода (проверка IP)...");
-            var torVerify = await _healthService.VerifyTorAsync(_activeSocksPort, token);
+            TorVerificationResult torVerify;
+            if (health.Verification != null && health.Verification.IsVerified)
+            {
+                torVerify = health.Verification;
+            }
+            else
+            {
+                TransitionState(PrivateRouteState.VerifyingRoute, "Подтверждение Tor-выхода (проверка IP)...");
+                torVerify = await _healthService.VerifyTorAsync(_activeSocksPort, token);
+            }
             if (!torVerify.IsVerified)
             {
                 await StopSingBoxProcessAsync();
@@ -364,11 +435,13 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
                 }
 
                 await CleanupFailedStartupAsync(CancellationToken.None);
-                TransitionError(PrivateRouteState.Blocked, PrivateRouteErrorCategory.TorRouteVerifyFailed, torVerify.FailureReason ?? "Failed to verify Tor exit.");
+                TransitionError(PrivateRouteState.Failed, PrivateRouteErrorCategory.TorRouteVerifyFailed, torVerify.FailureReason ?? "Failed to verify Tor exit.");
                 return;
             }
 
             // 10. SUCCESS -> Connected
+            var nonAdminNote = !_privacyLockService.IsActive ? " (Privacy Lock: требуются права администратора)" : "";
+            var fallbackNote = !string.IsNullOrWhiteSpace(_explicitNodeWarning) ? $" · {_explicitNodeWarning}" : "";
             lock (_stateLock)
             {
                 _status.State = PrivateRouteState.Connected;
@@ -376,7 +449,7 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
                 _status.TorExitIp = torVerify.ExitIp;
                 _status.TorExitCountry = torVerify.ExitCountry;
                 _status.LastTorVerificationAt = DateTime.UtcNow;
-                _status.StatusMessage = "Protected (VPN + Tor)";
+                _status.StatusMessage = $"Защищено (VPN + Tor){nonAdminNote}{fallbackNote}";
                 _status.LastError = PrivateRouteErrorCategory.None;
                 _status.RecoveryAttempt = 0;
                 _status.UpdatedAt = DateTime.UtcNow;
@@ -401,7 +474,7 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
         catch (OperationCanceledException)
         {
             _logger?.LogInformation("Private Route startup canceled.");
-            await StopAsync();
+            await StopCoreAsync(CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -439,9 +512,10 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
         }
         catch { }
 
-        if (_portAllocator != null && _activeSocksPort > 0)
+        if (_portAllocator != null && _allocatedSocksPort > 0)
         {
-            try { _portAllocator.ReleasePorts(new[] { _activeSocksPort }); } catch { }
+            try { _portAllocator.ReleasePorts(new[] { _allocatedSocksPort }); } catch { }
+            _allocatedSocksPort = 0;
         }
 
         lock (_stateLock)
@@ -453,9 +527,24 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        TransitionState(PrivateRouteState.Stopping, "Stopping Private Route...");
+        _isUserRequestedStop = true;
+        try { _connectionCts?.Cancel(); } catch { }
 
-        _connectionCts?.Cancel();
+        var gate = EnsureLifecycleGate();
+        await gate.WaitAsync(ct);
+        try
+        {
+            await StopCoreAsync(ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task StopCoreAsync(CancellationToken ct = default)
+    {
+        TransitionState(PrivateRouteState.Stopping, "Остановка Private Route...");
 
         // 0. Restore system proxy
         if (_proxyManager != null)
@@ -489,9 +578,10 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
         catch { }
 
         // 5. Release allocated port
-        if (_portAllocator != null && _activeSocksPort > 0)
+        if (_portAllocator != null && _allocatedSocksPort > 0)
         {
-            try { _portAllocator.ReleasePorts(new[] { _activeSocksPort }); } catch { }
+            try { _portAllocator.ReleasePorts(new[] { _allocatedSocksPort }); } catch { }
+            _allocatedSocksPort = 0;
         }
 
         _failedNodeIds.Clear();
@@ -506,7 +596,7 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
             _status.PrivacyLockActive = false;
             _status.DnsProtected = false;
             _status.TorBootstrapPercent = 0;
-            _status.StatusMessage = "Private Route disabled.";
+            _status.StatusMessage = "Private Route отключён.";
             _status.LastError = PrivateRouteErrorCategory.None;
             _status.RecoveryAttempt = 0;
             _status.UpdatedAt = DateTime.UtcNow;
@@ -518,68 +608,195 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
 
     public async Task TriggerRecoveryAsync(string reason, CancellationToken ct = default)
     {
-        _logger?.LogWarning("Triggering Private Route recovery. Reason: {Reason}", reason);
-
-        // FAIL-CLOSED: Immediately ensure traffic is blocked
-        if (_proxyManager != null)
+        var gate = EnsureLifecycleGate();
+        await gate.WaitAsync(ct);
+        try
         {
-            try { await _proxyManager.RestoreSnapshotAsync(null, ct); } catch { }
+            if (_disposed || _isUserRequestedStop ||
+                CurrentStatus.State is PrivateRouteState.Disabled or PrivateRouteState.Stopping)
+            {
+                return;
+            }
+
+            _logger?.LogWarning("Triggering Private Route recovery. Reason: {Reason}", reason);
+
+            if (!string.IsNullOrEmpty(CurrentStatus.EntryNodeId))
+            {
+                _failedNodeIds.Add(CurrentStatus.EntryNodeId);
+            }
+
+            await StopSingBoxProcessAsync();
+            _torManager.CleanStaleState();
+
+            // FAIL-CLOSED: Immediately ensure proxy traffic is not left dangling while Privacy Lock holds traffic
+            if (_proxyManager != null)
+            {
+                try { await _proxyManager.RestoreSnapshotAsync(null, ct); } catch { }
+            }
+
+            TransitionState(PrivateRouteState.Blocked, $"Защитная блокировка: {reason}. Восстанавливаем маршрут...");
+
+            int attempt;
+            lock (_stateLock)
+            {
+                _status.RecoveryAttempt++;
+                attempt = _status.RecoveryAttempt;
+            }
+
+            if (attempt > _options.MaxRecoveryAttempts)
+            {
+                _logger?.LogError("Exceeded maximum recovery attempts ({Max}). Keeping fail-closed block if Privacy Lock active.", _options.MaxRecoveryAttempts);
+                var terminalState = _privacyLockService.IsActive ? PrivateRouteState.Blocked : PrivateRouteState.Failed;
+                TransitionError(terminalState, PrivateRouteErrorCategory.EntryNodeFailed,
+                    "Не удалось восстановить Private Route после нескольких попыток. Снимите блокировку или смените узел.");
+                return;
+            }
+
+            await Task.Delay(_options.RecoveryDelay, ct);
+            if (_disposed || _isUserRequestedStop) return;
+
+            _connectionCts?.Cancel();
+            _connectionCts?.Dispose();
+            _connectionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+            // Auto-select another compatible node (excluding the failed one)
+            TransitionState(PrivateRouteState.Reconnecting, $"Переподключение через резервный узел (попытка {attempt}/{_options.MaxRecoveryAttempts})...");
+            await StartAttemptAsync(null, _connectionCts.Token);
         }
-
-        TransitionState(PrivateRouteState.Blocked, $"Protected traffic blocked: {reason}. Recovering...");
-
-        lock (_stateLock)
+        finally
         {
-            _status.RecoveryAttempt++;
+            gate.Release();
         }
-
-        if (_status.RecoveryAttempt > _options.MaxRecoveryAttempts)
-        {
-            _logger?.LogError("Exceeded maximum recovery attempts ({Max}). Transitioning to Failed.", _options.MaxRecoveryAttempts);
-            TransitionError(PrivateRouteState.Failed, PrivateRouteErrorCategory.EntryNodeFailed, "Private Route recovery failed after multiple attempts.");
-            return;
-        }
-
-        await Task.Delay(_options.RecoveryDelay, ct);
-
-        // Auto-select another compatible node (excluding the failed one)
-        TransitionState(PrivateRouteState.Reconnecting, $"Reconnecting via alternate entry node (attempt {_status.RecoveryAttempt})...");
-        await StartAsync(null, ct);
     }
 
     public async Task<PrivateRouteDiagnosticReport> RunDiagnosticsAsync(CancellationToken ct = default)
     {
         var report = new PrivateRouteDiagnosticReport();
 
-        // Check 1: Tor runtime
-        report.TorRuntimeAvailable = await _torManager.IsRuntimeAvailableAsync(ct);
-        report.TorVersion = await _torManager.GetVersionAsync(ct);
-        if (!report.TorRuntimeAvailable) report.Failures.Add("Tor runtime executable is missing or invalid.");
+        // Check 1: Tor runtime (avoid double spawning tor.exe --version)
+        var torExe = _torManager.LocateExecutable();
+        if (!string.IsNullOrEmpty(torExe) && File.Exists(torExe))
+        {
+            _cachedTorVersion ??= await _torManager.GetVersionAsync(ct);
+            report.TorVersion = _cachedTorVersion;
+            report.TorRuntimeAvailable = !string.IsNullOrWhiteSpace(_cachedTorVersion) || await _torManager.IsRuntimeAvailableAsync(ct);
+        }
+        if (!report.TorRuntimeAvailable)
+        {
+            report.Failures.Add("Tor runtime (tor.exe) отсутствует или повреждён.");
+        }
 
         // Check 2: sing-box available
         var singBoxExe = _packageManager.GetCoreExecutablePath("sing-box");
         report.SingBoxAvailable = !string.IsNullOrEmpty(singBoxExe) && File.Exists(singBoxExe);
-        if (!report.SingBoxAvailable) report.Failures.Add("sing-box executable is missing.");
+        if (!report.SingBoxAvailable)
+        {
+            report.Failures.Add("Исполняемый файл sing-box не найден.");
+        }
 
         // Check 3: Entry node compatibility
         var allNodes = await _subscriptionRepo.GetAllNodesAsync(ct);
-        var compatibleNodes = _compatibilityEvaluator.FilterAndRank(allNodes);
+        var activeNodes = allNodes.Where(n => !n.IsExcluded).ToList();
+        var compatibleNodes = _compatibilityEvaluator.FilterAndRank(activeNodes);
         report.EntryCompatible = compatibleNodes.Count > 0;
-        if (!report.EntryCompatible) report.Failures.Add("No compatible entry nodes found in subscriptions.");
+        if (!report.EntryCompatible)
+        {
+            report.Failures.Add("В подписках не найдено совместимых входных узлов (требуется VLESS/Trojan/VMess/SS/Hysteria2/TUIC с TCP/WS/gRPC/HTTPUpgrade).");
+        }
+        else
+        {
+            string? activeCountry;
+            lock (_stateLock) activeCountry = _countryFilter;
+            if (!string.IsNullOrWhiteSpace(activeCountry) &&
+                !compatibleNodes.Any(n => NodeCountry.Matches(n, activeCountry)))
+            {
+                report.Warnings.Add($"Для фильтра страны «{activeCountry}» нет совместимых входных узлов Private Route — будет использован общий пул.");
+            }
+        }
 
-        // Check 4 & 5: Current connection states
+        PrivateRouteState currentState;
+        int bootstrapPercent;
         lock (_stateLock)
         {
+            currentState = _status.State;
+            bootstrapPercent = _status.TorBootstrapPercent;
             report.EntryConnected = _status.EntryConnected;
-            report.TorBootstrapped = _status.TorBootstrapPercent >= 100;
+            report.TorBootstrapped = bootstrapPercent >= 100;
             report.DnsProtected = _status.DnsProtected;
             report.TorVerified = _status.TorVerified;
             report.ExitIp = _status.TorExitIp;
             report.ExitCountry = _status.TorExitCountry;
             report.ExitIpObtained = !string.IsNullOrWhiteSpace(_status.TorExitIp);
             report.PrivacyLockActive = _status.PrivacyLockActive;
-            report.RouteIntegrityOk = _status.State == PrivateRouteState.Connected;
+            report.EntryNodeSummary = _status.EntryNodeDisplayName;
         }
+
+        var isRunning = _activeSingBoxProcess is { HasExited: false } &&
+            currentState is PrivateRouteState.Connected or PrivateRouteState.Degraded or PrivateRouteState.TorBootstrapping or PrivateRouteState.VerifyingRoute;
+
+        if (isRunning)
+        {
+            try
+            {
+                using var diagCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                diagCts.CancelAfter(TimeSpan.FromSeconds(18));
+                var liveHealth = await _healthService.CheckAsync(_activeSocksPort, diagCts.Token);
+
+                report.EntryConnected = liveHealth.EntryHealthOk;
+                report.TorBootstrapped = liveHealth.TorHealthOk || bootstrapPercent >= 100;
+                report.DnsProtected = _dnsLeakGuard.IsActive;
+                report.PrivacyLockActive = _privacyLockService.IsActive;
+
+                if (liveHealth.Verification != null)
+                {
+                    report.TorVerified = liveHealth.Verification.IsVerified;
+                    report.ExitIp = liveHealth.Verification.ExitIp ?? report.ExitIp;
+                    report.ExitCountry = liveHealth.Verification.ExitCountry ?? report.ExitCountry;
+                    report.TorProjectConfirmed = liveHealth.Verification.TorProjectConfirmed;
+                    report.ExitIpObtained = !string.IsNullOrWhiteSpace(report.ExitIp);
+                    if (!liveHealth.Verification.IsVerified && !string.IsNullOrWhiteSpace(liveHealth.Verification.FailureReason))
+                    {
+                        report.Failures.Add(liveHealth.Verification.FailureReason);
+                    }
+                    else if (!liveHealth.Verification.TorProjectConfirmed && liveHealth.Verification.IsVerified)
+                    {
+                        report.Warnings.Add("Выходной IP подтверждён через Cloudflare (check.torproject.org был недоступен).");
+                    }
+                }
+                else
+                {
+                    report.TorVerified = liveHealth.AllHealthy;
+                }
+
+                if (!report.EntryConnected && !string.IsNullOrWhiteSpace(liveHealth.EntryFailureReason))
+                    report.Failures.Add(liveHealth.EntryFailureReason);
+                if (!report.TorBootstrapped && !string.IsNullOrWhiteSpace(liveHealth.TorFailureReason))
+                    report.Failures.Add(liveHealth.TorFailureReason);
+                if (!report.PrivacyLockActive)
+                    report.Warnings.Add("Privacy Lock (WFP Kill Switch) неактивен: запустите приложение от имени администратора для аппаратной блокировки утечек.");
+                if (!report.DnsProtected)
+                    report.Failures.Add("DNS Leak Guard не активен.");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                report.Warnings.Add($"Живая проверка прервана: {ex.Message}");
+            }
+        }
+        else if (currentState is PrivateRouteState.Disabled or PrivateRouteState.Failed)
+        {
+            report.Warnings.Add("Private Route сейчас не запущен: подключите режим, чтобы проверить живую цепь Tor, DNS Leak Guard, выходной IP и Privacy Lock.");
+        }
+
+        report.RouteIntegrityOk =
+            report.TorRuntimeAvailable &&
+            report.SingBoxAvailable &&
+            report.EntryCompatible &&
+            report.EntryConnected &&
+            report.TorBootstrapped &&
+            report.DnsProtected &&
+            report.TorVerified &&
+            report.ExitIpObtained &&
+            report.PrivacyLockActive;
 
         return report;
     }
@@ -605,23 +822,80 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
         if (!string.IsNullOrWhiteSpace(nodeId))
         {
             var node = await _subscriptionRepo.GetNodeByIdAsync(nodeId, ct);
-            if (node != null && _compatibilityEvaluator.Evaluate(node).IsCompatible && !_failedNodeIds.Contains(node.Id))
+            if (node != null)
             {
-                var address = await ResolveEntryAddressAsync(node.Address, ct);
-                if (address != null)
+                var eval = _compatibilityEvaluator.Evaluate(node);
+                if (!eval.IsCompatible)
                 {
-                    return node;
+                    _explicitNodeWarning = $"Узел «{node.DisplayName}» несовместим с Private Route ({eval.IncompatibilityReason}). Подобран резервный узел.";
+                    _logger?.LogWarning("Requested node {Id} incompatible with Private Route: {Reason}", node.Id, eval.IncompatibilityReason);
                 }
-                _logger?.LogWarning("Requested entry node {Id} ({Remark}) address {Address} could not be resolved. Falling back to pool.",
-                    node.Id, node.Remark, node.Address);
+                else if (!_failedNodeIds.Contains(node.Id))
+                {
+                    var address = await ResolveEntryAddressAsync(node.Address, ct);
+                    if (address != null)
+                    {
+                        return node;
+                    }
+                    _explicitNodeWarning = $"Не удалось разрешить адрес узла «{node.DisplayName}». Подобран резервный узел.";
+                    _logger?.LogWarning("Requested entry node {Id} ({Remark}) address {Address} could not be resolved. Falling back to pool.",
+                        node.Id, node.Remark, node.Address);
+                }
             }
         }
 
-        // 2. Filter & rank compatible nodes from subscription pool, excluding failed nodes
+        // 2. Filter & rank compatible nodes from subscription pool, excluding failed/excluded nodes
         var allNodes = await _subscriptionRepo.GetAllNodesAsync(ct);
-        var ranked = _compatibilityEvaluator.FilterAndRank(allNodes)
+        var activePool = allNodes.Where(n => !n.IsExcluded).ToList();
+        var compatibleRanked = _compatibilityEvaluator.FilterAndRank(activePool)
             .Where(n => !_failedNodeIds.Contains(n.Id))
             .ToList();
+
+        string? countryFilter;
+        lock (_stateLock) countryFilter = _countryFilter;
+        if (!string.IsNullOrWhiteSpace(countryFilter))
+        {
+            var countryMatched = compatibleRanked.Where(n => NodeCountry.Matches(n, countryFilter)).ToList();
+            if (countryMatched.Count > 0)
+            {
+                compatibleRanked = countryMatched;
+            }
+            else if (compatibleRanked.Count > 0)
+            {
+                _explicitNodeWarning ??= $"В стране {countryFilter} нет совместимых входных узлов для Private Route — использован общий пул.";
+            }
+        }
+
+        IReadOnlyList<ProxyNode> ranked = compatibleRanked;
+        if (_healthRepo != null && compatibleRanked.Count > 1)
+        {
+            try
+            {
+                var healthMap = await _healthRepo.GetAllNodeHealthAsync(ct);
+
+                var healthyFiltered = compatibleRanked
+                    .Where(n => !healthMap.TryGetValue(n.Id, out var h) || h.Status != NodeHealthStatus.Dead)
+                    .ToList();
+                if (healthyFiltered.Count > 0)
+                {
+                    var indexMap = compatibleRanked
+                        .Select((n, idx) => (n.Id, idx))
+                        .ToDictionary(x => x.Id, x => x.idx);
+
+                    ranked = healthyFiltered
+                        .OrderBy(n => healthMap.TryGetValue(n.Id, out var h) ? h.Status switch
+                        {
+                            NodeHealthStatus.Healthy => 0,
+                            NodeHealthStatus.Unknown => 1,
+                            _ => 2
+                        } : 1)
+                        .ThenBy(n => indexMap[n.Id] / 3) // preserve compatibility tier grouping while letting health win inside tier
+                        .ThenBy(n => healthMap.TryGetValue(n.Id, out var h) && h.MedianRttMs > 0 ? h.MedianRttMs : 9999.0)
+                        .ToList();
+                }
+            }
+            catch { }
+        }
 
         // Direct probes are blocked by the existing entry allowlist. Keep the lock
         // engaged and let bootstrap verify the next entry after updating that allowlist.
@@ -749,10 +1023,20 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
 
         proc.Exited += async (_, _) =>
         {
-            _logger?.LogWarning("sing-box process exited unexpectedly with code {Code}", proc.ExitCode);
-            if (CurrentStatus.State == PrivateRouteState.Connected)
+            if (_disposed || _isUserRequestedStop) return;
+            int exitCode = -1;
+            try { exitCode = proc.ExitCode; } catch { }
+            _logger?.LogWarning("sing-box process exited unexpectedly with code {Code}", exitCode);
+            try
             {
-                await TriggerRecoveryAsync($"Core process died (exit code {proc.ExitCode})");
+                if (CurrentStatus.State == PrivateRouteState.Connected && !_isUserRequestedStop)
+                {
+                    await TriggerRecoveryAsync($"Сбой процесса ядра (код {exitCode})");
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Error in sing-box unexpected exit recovery handler.");
             }
         };
 
@@ -774,20 +1058,48 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
 
     private void ProcessCoreLog(string logLine)
     {
-        // Tor bootstrap progress pattern matching
+        // Tor bootstrap progress pattern matching (e.g. "Bootstrapped 45% (loading_descriptors): Loading relay descriptors")
         if (logLine.Contains("bootstrapped", StringComparison.OrdinalIgnoreCase))
         {
-            // Example: "bootstrapped 45%"
-            var match = System.Text.RegularExpressions.Regex.Match(logLine, @"bootstrapped\s+(\d+)%", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var match = System.Text.RegularExpressions.Regex.Match(
+                logLine,
+                @"bootstrapped\s+(\d+)%(?:\s*\(([^)]+)\))?",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (match.Success && int.TryParse(match.Groups[1].Value, out var percent))
             {
+                var phaseCode = match.Groups[2].Success ? match.Groups[2].Value.Trim() : string.Empty;
+                var phaseText = phaseCode switch
+                {
+                    "starting" => "инициализация",
+                    "conn" or "conn_pt" or "conn_proxy" => "соединение с узлом Tor",
+                    "conn_done" or "conn_done_pt" => "канал установлен",
+                    "handshake" or "handshake_itor" or "handshake_done" => "TLS-рукопожатие",
+                    "onehop_create" => "первый узел",
+                    "requesting_status" => "запрос статуса сети",
+                    "loading_status" => "загрузка консенсуса",
+                    "loading_keys" => "проверка ключей",
+                    "requesting_descriptors" or "loading_descriptors" => "загрузка дескрипторов",
+                    "enough_dirinfo" => "каталог готов",
+                    "ap_conn" or "ap_conn_pt" or "ap_handshake" or "circuit_create" => "построение цепи",
+                    "done" => "цепь готова",
+                    _ => string.Empty
+                };
+
+                var statusMsg = string.IsNullOrEmpty(phaseText)
+                    ? $"Построение цепи Tor ({percent}%)..."
+                    : $"Построение цепи Tor ({percent}% · {phaseText})...";
+
                 lock (_stateLock)
                 {
                     _status.TorBootstrapPercent = percent;
-                    _status.StatusMessage = $"Building private route (Tor {percent}%)...";
+                    _status.StatusMessage = statusMsg;
                 }
                 NotifyStateChanged();
             }
+        }
+        else if (logLine.Contains("[err]", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger?.LogWarning("Private Route Tor [err]: {Line}", logLine);
         }
     }
 
@@ -795,6 +1107,7 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
     {
         var sw = Stopwatch.StartNew();
         var timeout = TimeSpan.FromSeconds(_options.TorBootstrapTimeoutSeconds);
+        var lastProbeAt = TimeSpan.Zero;
 
         while (sw.Elapsed < timeout && !ct.IsCancellationRequested)
         {
@@ -806,19 +1119,24 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
                     return true;
             }
 
-            if (_activeSingBoxProcess != null && _activeSingBoxProcess.HasExited)
+            try
             {
-                _logger?.LogError("sing-box exited before Tor completed bootstrap.");
-                return false;
+                if (_activeSingBoxProcess != null && _activeSingBoxProcess.HasExited)
+                {
+                    _logger?.LogError("sing-box exited before Tor completed bootstrap.");
+                    return false;
+                }
             }
+            catch { }
 
             // Descriptor downloads can legitimately keep the same percentage for
             // over a minute. Honor the configured bootstrap timeout instead of
             // aborting a working entry after 25 seconds without a percentage change.
 
-            // Probe after 5 seconds in case Tor bootstrapped silently
-            if (sw.Elapsed > TimeSpan.FromSeconds(5))
+            // Probe every 5 seconds after initial warm-up in case Tor bootstrapped silently
+            if (sw.Elapsed > TimeSpan.FromSeconds(5) && sw.Elapsed - lastProbeAt >= TimeSpan.FromSeconds(5))
             {
+                lastProbeAt = sw.Elapsed;
                 try
                 {
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -967,15 +1285,16 @@ public sealed class PrivateRouteOrchestrator : IPrivateRouteOrchestrator
     {
         try
         {
+            if (_disposed || _isUserRequestedStop) return;
             if (OperatingSystem.IsWindows() && e.Mode == PowerModes.Resume && CurrentStatus.State == PrivateRouteState.Connected)
             {
-                _logger?.LogInformation("System resumed from sleep. Re-engaging Privacy Lock and recovering connection.");
+                _logger?.LogInformation("System resumed from sleep. Ensuring Privacy Lock and recovering Private Route connection.");
                 var entryIp = CurrentStatus.EntryNodeAddress;
-                if (!string.IsNullOrEmpty(entryIp))
+                if (!_privacyLockService.IsActive && !string.IsNullOrEmpty(entryIp))
                 {
                     try { await _privacyLockService.EngageAsync(entryIp, _options.AllowLan); } catch { }
                 }
-                await TriggerRecoveryAsync("System resumed from sleep");
+                await TriggerRecoveryAsync("Выход системы из сна");
             }
         }
         catch (Exception ex)

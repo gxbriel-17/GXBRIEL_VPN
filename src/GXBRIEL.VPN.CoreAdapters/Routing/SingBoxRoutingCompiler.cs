@@ -51,28 +51,46 @@ public static class SingBoxRoutingCompiler
         var ruleSetsArray = new JsonArray();
         var declaredRuleSets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        var serviceOverrides = profile.ServiceOverrides
+            .Where(o => o.IsEnabled && !string.IsNullOrWhiteSpace(o.ServiceGroupId))
+            .GroupBy(o => o.ServiceGroupId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Last().Target, StringComparer.OrdinalIgnoreCase);
+
         foreach (var rule in activeRules)
         {
+            var effectiveTarget = ResolveEffectiveTarget(rule, serviceOverrides);
             var ruleNode = new JsonObject
             {
-                ["outbound"] = MapTargetToOutbound(rule.Target)
+                ["outbound"] = MapTargetToOutbound(effectiveTarget)
             };
 
             if (!string.IsNullOrWhiteSpace(rule.Port))
             {
-                if (int.TryParse(rule.Port, out var p))
+                var exactPorts = new JsonArray();
+                var portRanges = new JsonArray();
+                foreach (var segment in rule.Port.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    ruleNode["port"] = new JsonArray { p };
+                    if (int.TryParse(segment, out var p))
+                    {
+                        exactPorts.Add(p);
+                    }
+                    else if (segment.Contains('-') || segment.Contains(':'))
+                    {
+                        portRanges.Add(segment.Replace('-', ':'));
+                    }
                 }
-                else
-                {
-                    ruleNode["port_range"] = new JsonArray { rule.Port };
-                }
+                if (exactPorts.Count > 0) ruleNode["port"] = exactPorts;
+                if (portRanges.Count > 0) ruleNode["port_range"] = portRanges;
             }
 
             if (!string.IsNullOrWhiteSpace(rule.Protocol))
             {
-                ruleNode["network"] = new JsonArray { rule.Protocol.ToLowerInvariant() };
+                var protos = new JsonArray();
+                foreach (var proto in rule.Protocol.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    protos.Add(proto.ToLowerInvariant());
+                }
+                if (protos.Count > 0) ruleNode["network"] = protos;
             }
 
             bool isApplied = false;
@@ -102,19 +120,30 @@ public static class SingBoxRoutingCompiler
 
                 case RoutingMatchType.GeoSite:
                     var srsTag = rule.MatchValue.Replace("geosite:", "", StringComparison.OrdinalIgnoreCase).Trim();
+                    var atIdx = srsTag.IndexOf('@');
+                    if (atIdx > 0) srsTag = srsTag[..atIdx];
                     var fullGeoSiteTag = $"geosite-{srsTag}";
                     ruleNode["rule_set"] = new JsonArray { fullGeoSiteTag };
                     reqCapabilities |= CoreCapabilities.GeoSiteRouting | CoreCapabilities.RuleSetSrs;
                     if (declaredRuleSets.Add(fullGeoSiteTag))
                     {
-                        ruleSetsArray.Add(new JsonObject
-                        {
-                            ["tag"] = fullGeoSiteTag,
-                            ["type"] = "remote",
-                            ["format"] = "binary",
-                            ["url"] = $"https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{fullGeoSiteTag}.srs",
-                            ["download_detour"] = "direct"
-                        });
+                        var localSrs = FindLocalSrsPath(fullGeoSiteTag);
+                        ruleSetsArray.Add(localSrs != null
+                            ? new JsonObject
+                            {
+                                ["tag"] = fullGeoSiteTag,
+                                ["type"] = "local",
+                                ["format"] = "binary",
+                                ["path"] = localSrs
+                            }
+                            : new JsonObject
+                            {
+                                ["tag"] = fullGeoSiteTag,
+                                ["type"] = "remote",
+                                ["format"] = "binary",
+                                ["url"] = $"https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/{fullGeoSiteTag}.srs",
+                                ["download_detour"] = "direct"
+                            });
                     }
                     isApplied = true;
                     break;
@@ -132,14 +161,23 @@ public static class SingBoxRoutingCompiler
                         reqCapabilities |= CoreCapabilities.GeoIpRouting | CoreCapabilities.RuleSetSrs;
                         if (declaredRuleSets.Add(fullGeoIpTag))
                         {
-                            ruleSetsArray.Add(new JsonObject
-                            {
-                                ["tag"] = fullGeoIpTag,
-                                ["type"] = "remote",
-                                ["format"] = "binary",
-                                ["url"] = $"https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{fullGeoIpTag}.srs",
-                                ["download_detour"] = "direct"
-                            });
+                            var localSrs = FindLocalSrsPath(fullGeoIpTag);
+                            ruleSetsArray.Add(localSrs != null
+                                ? new JsonObject
+                                {
+                                    ["tag"] = fullGeoIpTag,
+                                    ["type"] = "local",
+                                    ["format"] = "binary",
+                                    ["path"] = localSrs
+                                }
+                                : new JsonObject
+                                {
+                                    ["tag"] = fullGeoIpTag,
+                                    ["type"] = "remote",
+                                    ["format"] = "binary",
+                                    ["url"] = $"https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/{fullGeoIpTag}.srs",
+                                    ["download_detour"] = "direct"
+                                });
                         }
                     }
                     isApplied = true;
@@ -172,7 +210,7 @@ public static class SingBoxRoutingCompiler
             if (isApplied)
             {
                 rulesArray.Add(ruleNode);
-                appliedRules.Add($"[P{rule.Priority}] {rule.MatchType}: {rule.MatchValue} -> {rule.Target}");
+                appliedRules.Add($"[P{RoutingRuleOrder.Priority(rule)}] {rule.MatchType}: {rule.MatchValue} -> {effectiveTarget}");
             }
         }
 
@@ -194,6 +232,28 @@ public static class SingBoxRoutingCompiler
             Warnings = warnings,
             RequiredCapabilities = reqCapabilities
         };
+    }
+
+    private static RoutingTarget ResolveEffectiveTarget(RoutingRule rule, IReadOnlyDictionary<string, RoutingTarget> serviceOverrides)
+    {
+        if (!rule.IsUserCustom && !string.IsNullOrWhiteSpace(rule.ServiceGroupId) &&
+            serviceOverrides.TryGetValue(rule.ServiceGroupId, out var overridden))
+        {
+            return overridden;
+        }
+        return rule.Target;
+    }
+
+    private static string? FindLocalSrsPath(string tag)
+    {
+        var baseDir = AppContext.BaseDirectory;
+        string[] candidates =
+        {
+            Path.Combine(baseDir, "runtime", "resources", "srss", $"{tag}.srs"),
+            Path.Combine(baseDir, "runtime", "assets", "srss", $"{tag}.srs"),
+            Path.Combine(baseDir, "runtime", "srss", $"{tag}.srs")
+        };
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     private static string MapTargetToOutbound(RoutingTarget target) =>
