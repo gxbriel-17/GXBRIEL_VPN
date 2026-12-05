@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-blue.svg)
 ![Framework](https://img.shields.io/badge/.NET-9.0%20WPF-512BD4.svg)
-![License](https://img.shields.io/badge/License-MIT-green.svg)
+![License](https://img.shields.io/badge/License-not%20specified-lightgrey.svg)
 ![Architecture](https://img.shields.io/badge/Architecture-Clean%20%2F%20Hexagonal-orange.svg)
 
 **Next-generation, high-performance Windows VPN client powered by sing-box and Xray-core.**  
@@ -150,4 +150,6 @@ dotnet run --project src/GXBRIEL.VPN.App/GXBRIEL.VPN.App.csproj -c Release
 ---
 
 ### Лицензия / License
-This project is released under the [MIT License](LICENSE).
+The repository does not currently declare a license for the GXBRIEL VPN application code. Third-party components and routing datasets remain subject to their own licenses; see [docs/CORE_LICENSES.md](docs/CORE_LICENSES.md).
+
+В репозитории пока не указана лицензия на исходный код приложения GXBRIEL VPN. Сторонние компоненты и наборы правил маршрутизации распространяются на условиях собственных лицензий; см. [docs/CORE_LICENSES.md](docs/CORE_LICENSES.md).
