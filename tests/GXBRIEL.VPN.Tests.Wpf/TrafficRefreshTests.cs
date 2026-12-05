@@ -2,7 +2,6 @@
 using System.Windows.Threading;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Diagnostics;
 using Point = System.Windows.Point;
 using GXBRIEL.VPN.App.ViewModels;
 using GXBRIEL.VPN.Application.Contracts;
@@ -13,7 +12,7 @@ namespace GXBRIEL.VPN.Tests.Wpf;
 public sealed class TrafficRefreshTests
 {
     [Fact]
-    public Task AnimatedTrafficRendersInDashboard() => WpfHost.RunAsync(async () =>
+    public Task TrafficHistoryDoesNotChangeBetweenSamples() => WpfHost.RunAsync(async () =>
     {
         var model = Create();
         model.IsConnected = true;
@@ -23,8 +22,8 @@ public sealed class TrafficRefreshTests
         model.SessionUploadedText = "2,0 МБ";
         model.SessionTotalBytesText = "50,0 МБ";
         var start = DateTime.UtcNow.AddSeconds(-60);
-        PresentationFixture.Set(model, "_downlinkHistory", new Queue<double>(Enumerable.Range(0, 121).Select(i => 1048576d * (1 + Math.Sin(i * .13)))));
-        PresentationFixture.Set(model, "_uplinkHistory", new Queue<double>(Enumerable.Range(0, 121).Select(i => 131072d * (1 + Math.Cos(i * .09)))));
+        PresentationFixture.Set(model, "_downlinkHistory", new Queue<double>(Enumerable.Range(0, 121).Select(i => 1048576d * (1 + Math.Sin(i * .13)) )));
+        PresentationFixture.Set(model, "_uplinkHistory", new Queue<double>(Enumerable.Range(0, 121).Select(i => 131072d * (1 + Math.Cos(i * .09)) )));
         PresentationFixture.Set(model, "_trafficSampleTimes", new Queue<DateTime>(Enumerable.Range(0, 121).Select(i => start.AddMilliseconds(500 * i))));
         var window = new GXBRIEL.VPN.App.MainWindow(model)
         { SuppressAutoInitialize = true, ShowActivated = false, ShowInTaskbar = false, Width = 1426, Height = 800 };
@@ -37,23 +36,14 @@ public sealed class TrafficRefreshTests
             window.UpdateLayout();
             Save(window, System.IO.Path.Combine(output, "traffic-before.png"));
             Invoke(model, "UpdateTrafficGraph", 2.4 * 1048576, 131072d);
-            await Task.Delay(200);
-            window.UpdateLayout();
-            Save(window, System.IO.Path.Combine(output, "traffic-transition.png"));
-            await Task.Delay(400);
+            var publishedDown = model.TrafficDownLinePoints.ToArray();
+            var publishedUp = model.TrafficUpLinePoints.ToArray();
+            await Task.Delay(600);
             window.UpdateLayout();
             Save(window, System.IO.Path.Combine(output, "traffic-after.png"));
-            Assert.All(model.TrafficDownLinePoints, p => Assert.InRange(p.Y, 0, 118));
-            var timings = new List<double>();
-            for (var run = 0; run < 10; run++)
-            {
-                Invoke(model, "PresentTrafficGraph", model.TrafficDownLinePoints, model.TrafficUpLinePoints, model.TrafficDownGraphPoints);
-                PresentationFixture.Set(model, "_trafficAnimationStarted", Stopwatch.GetTimestamp() - Stopwatch.Frequency / 4);
-                var watch = Stopwatch.StartNew();
-                for (var frame = 0; frame < 100; frame++) Invoke(model, "AdvanceTrafficGraphAnimation");
-                timings.Add(watch.Elapsed.TotalMilliseconds / 100);
-            }
-            System.IO.File.WriteAllText(System.IO.Path.Combine(output, "frame-cost-ms.json"), System.Text.Json.JsonSerializer.Serialize(timings));
+            Assert.Equal(publishedDown, model.TrafficDownLinePoints);
+            Assert.Equal(publishedUp, model.TrafficUpLinePoints);
+            Assert.All(model.TrafficDownLinePoints, point => Assert.InRange(point.Y, 0, 118));
         }
         finally { Invoke(model, "ResetTrafficGraph"); window.DataContext = null; window.Close(); }
     });
@@ -69,7 +59,7 @@ public sealed class TrafficRefreshTests
     }
 
     [Fact]
-    public Task ChartMovesBetweenMeasurementsAndStopsWhenHidden() => WpfHost.RunAsync(async () =>
+    public void ChartPublishesMeasurementsWithoutReanimatingHistory() => WpfHost.Run(() =>
     {
         var model = Create();
         var initial = new PointCollection { new Point(0, 118), new Point(900, 118) };
@@ -77,24 +67,13 @@ public sealed class TrafficRefreshTests
         var area = new PointCollection { new Point(0, 118), new Point(900, 118) };
         model.TrafficDownLinePoints = initial;
         model.TrafficUpLinePoints = initial;
+
         Invoke(model, "PresentTrafficGraph", next, initial, area);
-        try
-        {
-            if (System.Windows.SystemParameters.ClientAreaAnimation)
-            {
-                await Task.Delay(150);
-                var middle = model.TrafficDownLinePoints[1].Y;
-                Assert.InRange(middle, 10.01, 117.99);
-                Assert.True(model.TrafficDownLinePoints.IsFrozen);
-                await Task.Delay(600);
-            }
-            Assert.Equal(next, model.TrafficDownLinePoints);
-            Invoke(model, "PresentTrafficGraph", initial, initial, area);
-            model.IsWindowSuspended = true;
-            Invoke(model, "AdvanceTrafficGraphAnimation");
-            Assert.False(((DispatcherTimer?)Field(model, "_trafficAnimationTimer"))?.IsEnabled ?? false);
-        }
-        finally { Invoke(model, "ResetTrafficGraph"); }
+
+        Assert.Equal(next, model.TrafficDownLinePoints);
+        Assert.Equal(area, model.TrafficDownGraphPoints);
+        Assert.Equal(initial, model.TrafficUpLinePoints);
+        Invoke(model, "ResetTrafficGraph");
     });
 
     [Fact]
@@ -134,6 +113,25 @@ public sealed class TrafficRefreshTests
         var history = (Queue<double>)Field(model, "_downlinkHistory")!;
         Assert.Equal(121, history.Count);
         Assert.All(history, sample => Assert.Equal(512d, sample));
+        Invoke(model, "ResetTrafficGraph");
+    });
+
+    [Fact]
+    public void GraphScaleDoesNotShrinkWhenOldPeakLeavesHistory() => WpfHost.Run(() =>
+    {
+        var model = Create();
+        var now = DateTime.UtcNow;
+        PresentationFixture.Set(model, "_trafficSampleTimes", new Queue<DateTime>(new[] { now.AddSeconds(-62), now.AddSeconds(-61.5) }));
+        PresentationFixture.Set(model, "_downlinkHistory", new Queue<double>(new[] { 3 * 1048576d, 3 * 1048576d }));
+        PresentationFixture.Set(model, "_uplinkHistory", new Queue<double>(new[] { 0d, 0d }));
+        Invoke(model, "RenderTrafficGraph");
+        Assert.Equal(3 * 1048576d, model.GraphMaximumBytesPerSecond);
+
+        Invoke(model, "UpdateTrafficGraph", 512d, 128d);
+        Invoke(model, "UpdateTrafficGraph", 512d, 128d);
+
+        Assert.Equal(3 * 1048576d, model.GraphMaximumBytesPerSecond);
+        Assert.All(model.TrafficDownLinePoints, point => Assert.True(point.Y > 100));
         Invoke(model, "ResetTrafficGraph");
     });
 

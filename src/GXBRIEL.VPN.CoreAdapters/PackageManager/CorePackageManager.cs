@@ -252,14 +252,23 @@ public sealed class CorePackageManager : ICorePackageManager
             {
                 var config = await adapter.GenerateClientConfigJsonAsync(new ProxyNode
                 {
-                    Protocol = ProxyProtocol.Vless, Address = "192.0.2.1", Port = 443,
-                    UserId = "b7449c23-7740-4286-905e-518f8e4e6f43"
+                    // Xray 26.11+ rejects VLESS without TLS when the address is not private.
+                    // Use a private test address so the smoke test validates config syntax only.
+                    Protocol = ProxyProtocol.Vless, Address = "10.0.0.1", Port = 443,
+                    UserId = "b7449c23-7740-4286-905e-518f8e4e6f43",
+                    Security = SecurityType.Tls, Sni = "example.com"
                 }, 19080, 19081, ct);
                 await File.WriteAllTextAsync(smokePath, config, ct);
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 deadline.CancelAfter(TimeSpan.FromSeconds(10));
                 var check = await adapter.ValidateConfigAsync(meta.CandidateExecutablePath, smokePath, deadline.Token);
-                if (!check.IsValid) return await MarkCandidateInvalidAsync(coreId, meta, "Candidate rejected the generated configuration.", ct);
+                if (!check.IsValid)
+                {
+                    var detail = string.IsNullOrWhiteSpace(check.Output)
+                        ? "Candidate rejected the generated configuration."
+                        : $"Candidate rejected the generated configuration: {check.Output}";
+                    return await MarkCandidateInvalidAsync(coreId, meta, detail, ct);
+                }
             }
             finally { File.Delete(smokePath); }
             meta.CandidateExecutableSha256 = await ComputeHashAsync(meta.CandidateExecutablePath, ct);

@@ -112,9 +112,9 @@ public sealed class DashboardPresentationTests
         Assert.Equal("МБ/с", model.GraphSpeedUnitText);
         Assert.Equal("4", model.GraphScaleTopText);
         Assert.Equal("2", model.GraphScaleMiddleText);
-        Assert.Equal("−10 с", model.GraphHistoryStartText);
-        Assert.Equal("−5 с", model.GraphHistoryMiddleText);
-        Assert.Contains(model.TrafficDownLinePoints, point => Math.Abs(point.X - 180) < 0.01);
+        Assert.Equal("−1 мин", model.GraphHistoryStartText);
+        Assert.Equal("−30 с", model.GraphHistoryMiddleText);
+        Assert.Contains(model.TrafficDownLinePoints, point => Math.Abs(point.X - 780) < 0.01);
         Assert.Equal(900, model.TrafficDownLinePoints[^1].X);
         Invoke(model, "ResetTrafficGraph");
         Assert.Empty(model.TrafficDownLinePoints);

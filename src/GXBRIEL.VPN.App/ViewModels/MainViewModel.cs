@@ -89,6 +89,7 @@ using GXBRIEL.VPN.Domain.Enums;
 using GXBRIEL.VPN.Domain.Helpers;
 
 using GXBRIEL.VPN.Domain.Models;
+using GXBRIEL.VPN.Domain.Security;
 
 using GXBRIEL.VPN.Infrastructure.Database;
 
@@ -504,6 +505,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly Queue<double> _uplinkHistory = new Queue<double>();
 
     private const int GraphHistoryCapacity = 121;
+    private static readonly TimeSpan GraphHistoryWindow = TimeSpan.FromMinutes(1);
 
     private static readonly TimeSpan TrafficPollInterval = TimeSpan.FromMilliseconds(500);
 
@@ -2292,8 +2294,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _durationTimer = null;
         _periodicHealthTimer?.Stop();
         _periodicHealthTimer = null;
-        StopTrafficGraphAnimation();
-
         _testCts?.Cancel();
         _testCts?.Dispose();
         _testCts = null;
@@ -3137,7 +3137,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     {
 
-        _trafficSampleTimes.Enqueue(DateTime.UtcNow);
+        var sampleTime = DateTime.UtcNow;
+        _trafficSampleTimes.Enqueue(sampleTime);
         while (_trafficSampleTimes.Count > GraphHistoryCapacity) _trafficSampleTimes.Dequeue();
         _downlinkHistory.Enqueue(downBytesPerSec);
 
@@ -3159,6 +3160,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             _uplinkHistory.Dequeue();
 
+        }
+
+        while (_trafficSampleTimes.Count > 1 && sampleTime - _trafficSampleTimes.Peek() > GraphHistoryWindow)
+        {
+            _trafficSampleTimes.Dequeue();
+            _downlinkHistory.Dequeue();
+            _uplinkHistory.Dequeue();
         }
 
 
@@ -3191,15 +3199,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         var maximum = Math.Max(1024, Math.Max(down.Max(), up.Max()));
         var unit = maximum >= 1048576 ? 1048576.0 : 1024.0;
-        GraphMaximumBytesPerSecond = Math.Ceiling(maximum / unit) * unit;
-        var elapsed = Math.Max(0.001, (times[^1] - times[0]).TotalSeconds);
-        GraphHistoryStartText = $"−{elapsed:0} с";
-        GraphHistoryMiddleText = $"−{elapsed / 2:0} с";
+        var requiredScale = Math.Ceiling(maximum / unit) * unit;
+        // Keep the Y scale stable for the whole connection. Shrinking it as old peaks
+        // leave the one-minute window makes already-rendered history jump vertically.
+        GraphMaximumBytesPerSecond = Math.Max(GraphMaximumBytesPerSecond, requiredScale);
+        const double windowSeconds = 60;
+        GraphHistoryStartText = "−1 мин";
+        GraphHistoryMiddleText = "−30 с";
         var downPoints = new Point[down.Length];
         var upPoints = new Point[up.Length];
         for (var i = 0; i < down.Length; i++)
         {
-            var x = Math.Clamp((times[i] - times[0]).TotalSeconds / elapsed, 0, 1) * 900;
+            var x = Math.Clamp((times[i] - times[^1]).TotalSeconds / windowSeconds + 1, 0, 1) * 900;
             downPoints[i] = new Point(x, 118 - Math.Clamp(down[i] / GraphMaximumBytesPerSecond, 0, 1) * 118);
             upPoints[i] = new Point(x, 118 - Math.Clamp(up[i] / GraphMaximumBytesPerSecond, 0, 1) * 118);
         }
@@ -3293,8 +3304,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ResetTrafficGraph()
 
     {
-        StopTrafficGraphAnimation();
-
         _trafficSampleTimes.Clear();
         GraphMaximumBytesPerSecond = 1024;
         GraphHistoryStartText = "Начало";
@@ -5496,15 +5505,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             });
             uiRefreshedInTry = true;
 
-            string missingCoreNotice = missingCoreCount > 0
-                ? $" Не проверено: {missingCoreCount} без установленного ядра. Установите Xray или sing-box в разделе «Ядра»."
-                : string.Empty;
-            StatusMessage = $"Комплексный тест завершён: проверено {probeResults.Count}, ответили {testedAliveCount}, скорость замерена у {speedMeasured}, недоступно {QuarantinedNodesCount}.{missingCoreNotice} Карантин: +{lifecycle.Quarantined}, снято {lifecycle.Cleared}{((purged > 0) ? $", удалено {purged}" : "")}.";
+            if (missingCoreCount > 0 && missingCoreCount == probeResults.Count)
+            {
+                StatusMessage = $"Ошибка проверки: не найдено ядро (xray / sing-box) ни для одного из {missingCoreCount} серверов. Откройте Настройки → Сетевые ядра и нажмите «Починить».";
+                ShowToast("Нет доступного ядра", $"Ни один из {missingCoreCount} серверов не проверен. Проверьте Настройки → Сетевые ядра.", NotificationSeverity.Warning);
+            }
+            else
+            {
+                string missingCoreNotice = missingCoreCount > 0
+                    ? $" Не проверено: {missingCoreCount} без установленного ядра. Установите Xray или sing-box в разделе «Ядра»."
+                    : string.Empty;
+                StatusMessage = $"Комплексный тест завершён: проверено {probeResults.Count}, ответили {testedAliveCount}, скорость замерена у {speedMeasured}, недоступно {QuarantinedNodesCount}.{missingCoreNotice} Карантин: +{lifecycle.Quarantined}, снято {lifecycle.Cleared}{((purged > 0) ? $", удалено {purged}" : "")}.";
 
-            ShowToast(missingCoreCount > 0 ? "Тест завершён не полностью" : "Тестирование завершено",
-                $"Проверено: {probeResults.Count} · Ответили: {testedAliveCount} · Скорость: {speedMeasured}" +
-                (missingCoreCount > 0 ? $" · Не проверено (нет ядра): {missingCoreCount}" : string.Empty),
-                missingCoreCount > 0 ? NotificationSeverity.Warning : NotificationSeverity.Success);
+                ShowToast(missingCoreCount > 0 ? "Тест завершён не полностью" : "Тестирование завершено",
+                    $"Проверено: {probeResults.Count} · Ответили: {testedAliveCount} · Скорость: {speedMeasured}" +
+                    (missingCoreCount > 0 ? $" · Не проверено (нет ядра): {missingCoreCount}" : string.Empty),
+                    missingCoreCount > 0 ? NotificationSeverity.Warning : NotificationSeverity.Success);
+            }
 
         }
 
@@ -8621,6 +8638,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             HousekeepingExecutionResult housekeepingExecutionResult = await _housekeepingService.ExecuteHousekeepingAsync();
 
+            try
+            {
+                if (_bootstrap != null)
+                {
+                    await _bootstrap.VacuumAsync();
+                }
+            }
+            catch { }
+
             HousekeepingPreviewText = $"Очистка успешно выполнена!\n• Удалено узлов: {housekeepingExecutionResult.DeletedNodesCount}\n• Удалено замеров здоровья: {housekeepingExecutionResult.DeletedSamplesCount}\n• Удалено событий: {housekeepingExecutionResult.DeletedEventsCount}\n• Удалено временных файлов: {housekeepingExecutionResult.DeletedTempDirsCount}\n• Удалено старых логов: {housekeepingExecutionResult.DeletedLogsCount}.";
             IsHousekeepingPreviewVisible = true;
 
@@ -10219,95 +10245,30 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             var existingSubs = await _repository.GetAllSubscriptionsAsync();
-            const string defaultSubscriptionUrl = "https://raw.githubusercontent.com/VpnforWindowsSub/configs/refs/heads/master/Eternity";
-            if (existingSubs != null && existingSubs.Count > 0)
-            {
-                var defaultSubscription = existingSubs.FirstOrDefault(subscription =>
-                    string.Equals(subscription.Url.TrimEnd('/'), defaultSubscriptionUrl, StringComparison.OrdinalIgnoreCase));
-
-                if (defaultSubscription != null)
-                {
-                    if (!string.Equals(defaultSubscription.Name, "Default #1", StringComparison.Ordinal))
-                    {
-                        defaultSubscription.Name = "Default #1";
-                        defaultSubscription.UpdatedAt = DateTime.UtcNow;
-                        await _repository.UpdateSubscriptionAsync(defaultSubscription);
-                    }
-                }
-                else
-                {
-                    defaultSubscription = new Subscription
-                    {
-                        Name = "Default #1",
-                        Url = defaultSubscriptionUrl,
-                        Enabled = true,
-                        UpdateIntervalMinutes = 180,
-                        FetchMode = SubscriptionFetchMode.Auto
-                    };
-                    await _repository.AddSubscriptionAsync(defaultSubscription);
-
-                    var seededSubscription = defaultSubscription;
-                    _ = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            var result = await _syncService.SyncSubscriptionAsync(seededSubscription.Id, _disposeCts.Token);
-                            if (result.IsSuccess && !_disposeCts.IsCancellationRequested)
-                            {
-                                await DispatchToUiAsync(async () =>
-                                {
-                                    await ReloadSubscriptionsAsync();
-                                    await ReloadNodesAsync();
-                                    ApplyGrouping();
-                                });
-                            }
-                        }
-                        catch (OperationCanceledException) { }
-                        catch (Exception ex)
-                        {
-                            await DispatchToUiAsync(() => StatusMessage = "Не удалось обновить Default #1: " + ex.Message);
-                        }
-                    }, _disposeCts.Token);
-                }
-
-                return;
-            }
-
             var defaultSubs = new[]
             {
-                new Subscription
-                {
-                    Name = "Default #1",
-                    Url = defaultSubscriptionUrl,
-                    Enabled = true,
-                    UpdateIntervalMinutes = 180,
-                    FetchMode = SubscriptionFetchMode.Auto
-                },
-                new Subscription
-                {
-                    Name = "Россия VLESS (Clean Mirror)",
-                    Url = "https://raw.githubusercontent.com/kort0881/vpn-vless-configs-russia/main/data/githubmirror/clean/vless.txt",
-                    Enabled = true,
-                    UpdateIntervalMinutes = 180,
-                    FetchMode = SubscriptionFetchMode.Auto
-                },
-                new Subscription
-                {
-                    Name = "Россия VLESS (Основная)",
-                    Url = "https://raw.githubusercontent.com/kort0881/vpn-vless-configs-russia/main/output/vless.txt",
-                    Enabled = true,
-                    UpdateIntervalMinutes = 180,
-                    FetchMode = SubscriptionFetchMode.Auto
-                },
-                new Subscription
-                {
-                    Name = "V2Ray Top 100",
-                    Url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
-                    Enabled = true,
-                    UpdateIntervalMinutes = 360,
-                    FetchMode = SubscriptionFetchMode.Auto
-                }
+                new Subscription { Name = "Igareck · BLACK VLESS · Mobile 150", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Export/v2rayN_PC/BLACK_VLESS_RUS_mobile_v2rayN.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto },
+                new Subscription { Name = "Igareck · BLACK SS · Все серверы", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_SS%2BAll_RUS.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto },
+                new Subscription { Name = "Igareck · BLACK VLESS · Все серверы", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto },
+                new Subscription { Name = "Igareck · WHITE LISTS · Mobile 150", Url = "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt", Enabled = true, UpdateIntervalMinutes = 180, FetchMode = SubscriptionFetchMode.Auto }
             };
+            if (existingSubs != null && existingSubs.Count > 0)
+            {
+                var additions = new List<Subscription>();
+                foreach (var defaultSubscription in defaultSubs)
+                {
+                    var existing = existingSubs.FirstOrDefault(subscription =>
+                        string.Equals(SecretProtector.Unprotect(subscription.Url).TrimEnd('/'), defaultSubscription.Url.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
+                    if (existing == null)
+                    {
+                        await _repository.AddSubscriptionAsync(defaultSubscription);
+                        additions.Add(defaultSubscription);
+                    }
+                }
+                if (additions.Count > 0)
+                    _ = SyncSeededSubscriptionsAsync(additions);
+                return;
+            }
 
             foreach (var sub in defaultSubs)
             {
@@ -10339,31 +10300,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
             catch { }
 
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    foreach (var sub in defaultSubs)
-                    {
-                        if (_disposeCts.IsCancellationRequested) break;
-                        var res = await _syncService.SyncSubscriptionAsync(sub.Id, _disposeCts.Token);
-                        if (res.IsSuccess && !_disposeCts.IsCancellationRequested)
-                        {
-                            await DispatchToUiAsync(async () =>
-                            {
-                                await ReloadSubscriptionsAsync();
-                                await ReloadNodesAsync();
-                                ApplyGrouping();
-                            });
-                        }
-                    }
-                }
-                catch { }
-            }, _disposeCts.Token);
+            _ = SyncSeededSubscriptionsAsync(defaultSubs);
         }
         catch
         {
             // Ignore in stubbed tests or read-only stores
+        }
+    }
+
+    private async Task SyncSeededSubscriptionsAsync(IEnumerable<Subscription> subscriptions)
+    {
+        try
+        {
+            foreach (var subscription in subscriptions)
+            {
+                if (_disposeCts.IsCancellationRequested) break;
+                await _syncService.SyncSubscriptionAsync(subscription.Id, _disposeCts.Token);
+            }
+            if (!_disposeCts.IsCancellationRequested)
+                await DispatchToUiAsync(async () =>
+                {
+                    await ReloadSubscriptionsAsync();
+                    await ReloadNodesAsync();
+                    ApplyGrouping();
+                });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            await DispatchToUiAsync(() => StatusMessage = "Не удалось обновить предустановленные подписки: " + ex.Message);
         }
     }
 
@@ -11498,7 +11463,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             _durationTimer?.Stop();
             _durationTimer = null;
-            StopTrafficGraphAnimation();
             _toastDismissTimer?.Stop();
         }
         catch { }

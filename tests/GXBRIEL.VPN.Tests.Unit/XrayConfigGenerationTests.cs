@@ -44,7 +44,7 @@ public class XrayConfigGenerationTests
         inbounds!.Count.Should().Be(2);
 
         var socksInbound = inbounds[0];
-        socksInbound?["protocol"]?.GetValue<string>().Should().Be("mixed");
+        socksInbound?["protocol"]?.GetValue<string>().Should().Be("socks");
         socksInbound?["port"]?.GetValue<int>().Should().Be(10808);
 
         var httpInbound = inbounds[1];

@@ -50,6 +50,15 @@ public sealed class DatabaseBootstrap : IAsyncDisposable
         return new SqliteConnection($"Data Source={_databasePath};Mode=ReadWriteCreate;Default Timeout=30;");
     }
 
+    /// <summary>Compacts the SQLite database file and truncates the WAL journal.</summary>
+    public async Task VacuumAsync(CancellationToken ct = default)
+    {
+        await using var connection = CreateConnection();
+        await connection.OpenAsync(ct);
+        await ExecuteNonQueryAsync(connection, "PRAGMA wal_checkpoint(TRUNCATE);", ct);
+        await ExecuteNonQueryAsync(connection, "VACUUM;", ct);
+    }
+
     // ── Private ───────────────────────────────────────────────────────────────
 
     private static async Task<int> GetSchemaVersionAsync(SqliteConnection conn, CancellationToken ct)

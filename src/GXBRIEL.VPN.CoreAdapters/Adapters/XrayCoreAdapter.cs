@@ -156,7 +156,7 @@ public sealed class XrayCoreAdapter : ICoreAdapter
                 ["tag"] = "socks-in",
                 ["port"] = localSocksPort,
                 ["listen"] = "127.0.0.1",
-                ["protocol"] = "mixed",
+                ["protocol"] = "socks",
                 ["settings"] = new JsonObject
                 {
                     ["auth"] = "noauth",
@@ -393,7 +393,7 @@ public sealed class XrayCoreAdapter : ICoreAdapter
             {
                 ["listen"] = "127.0.0.1",
                 ["port"] = port,
-                ["protocol"] = "mixed",
+                ["protocol"] = "socks",
                 ["settings"] = new JsonObject
                 {
                     ["udp"] = true,

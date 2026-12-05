@@ -110,6 +110,32 @@ public sealed class GitHubReleaseProvider : ICoreReleaseProvider
                     list.Add(release);
             }
 
+            // Some GitHub release API responses omit the asset digest. Recover it from
+            // GitHub's official per-asset release page, but only for the exact same tag
+            // and filename; the package manager still rejects assets without SHA-256.
+            var releaseNeedingDigests = list.FirstOrDefault(r => !r.IsDraft && !r.IsPrerelease &&
+                r.Assets.Any(a => !a.IsChecksumAsset && string.IsNullOrWhiteSpace(a.Sha256)));
+            if (releaseNeedingDigests != null)
+            {
+                try
+                {
+                    var publicRelease = await GetLatestPublicReleaseAsync(definition, ct);
+                    if (publicRelease != null && publicRelease.TagName.Equals(releaseNeedingDigests.TagName, StringComparison.Ordinal))
+                    {
+                        foreach (var asset in releaseNeedingDigests.Assets.Where(a => string.IsNullOrWhiteSpace(a.Sha256)))
+                        {
+                            var publicAsset = publicRelease.Assets.FirstOrDefault(a => a.Name.Equals(asset.Name, StringComparison.Ordinal));
+                            if (publicAsset?.Sha256 is { } sha256 && Regex.IsMatch(sha256, @"\A[0-9a-fA-F]{64}\z"))
+                                asset.Sha256 = sha256;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger?.LogWarning(ex, "Could not retrieve official asset digests for {CoreId} {Tag}.", definition.Id, releaseNeedingDigests.TagName);
+                }
+            }
+
             _cache[url] = (etag, list);
             return list;
         }
@@ -179,7 +205,19 @@ public sealed class GitHubReleaseProvider : ICoreReleaseProvider
             if (!path.StartsWith(downloadPrefix, StringComparison.Ordinal)) continue;
             var name = Uri.UnescapeDataString(path[downloadPrefix.Length..]);
             if (string.IsNullOrEmpty(name) || name.Contains('/') || name.Contains('\\') || assets.Any(a => a.Name == name)) continue;
-            assets.Add(new CoreReleaseAsset { Name = name, DownloadUrl = "https://github.com" + path, IsChecksumAsset = IsChecksumAsset(name) });
+            // GitHub now renders one asset per <li> but exposes its digest in a sibling
+            // metadata block after </li>. Search up to the next asset link so the digest
+            // remains associated with this asset rather than requiring it inside the <li>.
+            var startOfItem = html.LastIndexOf("<li", match.Index, StringComparison.OrdinalIgnoreCase);
+            var endOfItem = html.IndexOf("</li>", match.Index + match.Length, StringComparison.OrdinalIgnoreCase);
+            var nextAssetLink = html.IndexOf("href=\"" + downloadPrefix, match.Index + match.Length, StringComparison.OrdinalIgnoreCase);
+            var itemEnd = nextAssetLink >= 0 && (endOfItem < 0 || nextAssetLink < endOfItem) ? nextAssetLink : endOfItem;
+            var itemSlice = startOfItem >= 0 && itemEnd > match.Index
+                ? html.Substring(startOfItem, itemEnd - startOfItem)
+                : string.Empty;
+            var shaMatch = Regex.Match(itemSlice, @"sha256:([0-9a-fA-F]{64})", RegexOptions.IgnoreCase);
+            var sha256 = shaMatch.Success ? shaMatch.Groups[1].Value : null;
+            assets.Add(new CoreReleaseAsset { Name = name, DownloadUrl = "https://github.com" + path, Sha256 = sha256, IsChecksumAsset = IsChecksumAsset(name) });
         }
         return assets.Count == 0 ? null : new CoreReleaseInfo
         {

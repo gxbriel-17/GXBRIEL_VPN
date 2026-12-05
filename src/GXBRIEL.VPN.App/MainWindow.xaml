@@ -1212,10 +1212,7 @@
                                 <DropShadowEffect BlurRadius="16" Color="#8B5CF6" Opacity="0.55" ShadowDepth="0" />
                             </Border.Effect>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="RUN" FontSize="10.5" FontWeight="Bold" Margin="0,0,8,0" VerticalAlignment="Center" Foreground="#C084FC" RenderTransformOrigin="0.5,0.5">
-                                    <TextBlock.RenderTransform>
-                                        <ScaleTransform ScaleX="1.0" ScaleY="1.0" />
-                                    </TextBlock.RenderTransform>
+                                <TextBlock Text="RUN" FontSize="10.5" FontWeight="Bold" Margin="0,0,8,0" VerticalAlignment="Center" Foreground="#C084FC">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Style.Triggers>
@@ -1223,10 +1220,7 @@
                                                     <DataTrigger.EnterActions>
                                                         <BeginStoryboard x:Name="RunBadgePulse">
                                                             <Storyboard RepeatBehavior="Forever" AutoReverse="True">
-                                                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="0.9" To="1.25" Duration="0:0:0.6">
-                                                                    <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
-                                                                </DoubleAnimation>
-                                                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.9" To="1.25" Duration="0:0:0.6">
+                                                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1.0" To="0.45" Duration="0:0:0.9">
                                                                     <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
                                                                 </DoubleAnimation>
                                                             </Storyboard>
