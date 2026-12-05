@@ -118,7 +118,10 @@ public static class UserPreferencesManager
 
     private static string GetColumnKey(DataGridColumn col)
     {
-        return col.Header?.ToString() ?? col.SortMemberPath ?? string.Empty;
+        var key = col.Header?.ToString();
+        if (!string.IsNullOrEmpty(key)) return key;
+        if (!string.IsNullOrEmpty(col.SortMemberPath)) return col.SortMemberPath;
+        return col is DataGridTemplateColumn ? "Действие" : string.Empty;
     }
 
     public static void SaveDataGridLayout(DataGrid grid, UserPreferences prefs)

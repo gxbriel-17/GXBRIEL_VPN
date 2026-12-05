@@ -2,6 +2,7 @@
 using GXBRIEL.VPN.Application.Contracts;
 using GXBRIEL.VPN.Domain.Enums;
 using GXBRIEL.VPN.Domain.Models;
+using GXBRIEL.VPN.Domain.Security;
 
 namespace GXBRIEL.VPN.Application.Subscriptions;
 
@@ -81,6 +82,12 @@ public sealed class SubscriptionScheduler : ISubscriptionScheduler
                 {
                     if (!sub.Enabled) continue;
                     if (sub.UpdateIntervalMinutes <= 0) continue; // 0 = manual only, do not auto update
+                    var rawUrl = SecretProtector.Unprotect(sub.Url).Trim();
+                    if (rawUrl.StartsWith("local://", StringComparison.OrdinalIgnoreCase)
+                        || rawUrl.StartsWith("clipboard://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
 
                     var isDue = sub.NextUpdateAt == null || sub.NextUpdateAt <= now;
                     if (isDue)

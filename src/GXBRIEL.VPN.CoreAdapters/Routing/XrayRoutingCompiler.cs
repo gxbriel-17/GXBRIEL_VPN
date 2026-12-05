@@ -97,18 +97,7 @@ public static class XrayRoutingCompiler
                     break;
 
                 case RoutingMatchType.Process:
-                    // Process routing in Xray is supported via inbound tag or core feature in TUN
-                    if (mode == ConnectionMode.Tun)
-                    {
-                        ruleNode["inboundTag"] = new JsonArray { "tun-in" };
-                        ruleNode["process"] = new JsonArray { rule.MatchValue.Trim() };
-                        reqCapabilities |= CoreCapabilities.ProcessRouting;
-                        isApplied = true;
-                    }
-                    else
-                    {
-                        unsupportedRules.Add($"Process rule '{rule.MatchValue}' ignored in SystemProxy mode (requires TUN).");
-                    }
+                    unsupportedRules.Add($"Process rule '{rule.MatchValue}' is not supported natively in Xray-core on Windows (use sing-box TUN mode).");
                     break;
 
                 default:
@@ -123,25 +112,10 @@ public static class XrayRoutingCompiler
             }
         }
 
-        // 2. Add Process Applications if in TUN mode
-        if (mode == ConnectionMode.Tun && profile.Applications.Count > 0)
+        // 2. Add Process Applications warning (Xray-core on Windows does not handle process routing natively)
+        if (profile.Applications.Count > 0)
         {
-            reqCapabilities |= CoreCapabilities.ProcessRouting;
-            foreach (var app in profile.Applications.Where(a => a.IsEnabled))
-            {
-                var appNode = new JsonObject
-                {
-                    ["type"] = "field",
-                    ["outboundTag"] = MapTargetToOutboundTag(app.Target),
-                    ["process"] = new JsonArray { app.ExecutableName }
-                };
-                rulesArray.Insert(0, appNode); // Process rules get high priority
-                appliedRules.Add($"[APP] {app.DisplayName} ({app.ExecutableName}) -> {app.Target}");
-            }
-        }
-        else if (mode != ConnectionMode.Tun && profile.Applications.Count > 0)
-        {
-            warnings.Add($"Profile has {profile.Applications.Count} application rules that require TUN mode to take effect.");
+            warnings.Add($"Profile has {profile.Applications.Count} application rules that require sing-box TUN mode to take effect.");
         }
 
         // 3. Fallback Catch-all Rule
@@ -175,6 +149,7 @@ public static class XrayRoutingCompiler
             RoutingTarget.Direct => "direct",
             RoutingTarget.Block => "block",
             RoutingTarget.Proxy => "proxy",
+            RoutingTarget.Private => "proxy",
             _ => "proxy"
         };
 }

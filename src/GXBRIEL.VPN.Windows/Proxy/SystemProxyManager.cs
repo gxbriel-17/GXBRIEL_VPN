@@ -208,8 +208,9 @@ public sealed class SystemProxyManager : ISystemProxyManager
                 var allPortsDead = localhostPorts.All(port => !IsPortListening(port));
                 var anyPortDead = localhostPorts.Any(port => !IsPortListening(port));
 
-                // If Gxbriel managed it, or if all localhost ports are dead, recover to prevent leaving user without internet
-                if ((isGxbrielManaged && anyPortDead) || (allPortsDead && (hasPersistedSnapshot || isGxbrielManaged || current.ProxyServer.Contains("127.0.0.1"))))
+                // Recover only if GXBRIEL manages this proxy or left a snapshot behind.
+                // Never clobber unowned third-party local proxies (e.g. Zapret, Clash, Burp).
+                if ((isGxbrielManaged && anyPortDead) || (allPortsDead && (hasPersistedSnapshot || isGxbrielManaged)))
                 {
                     _logger?.LogWarning("Detected stale Windows System Proxy on dead localhost port(s) {Ports}. Recovering...", string.Join(",", localhostPorts));
                     await RestoreSnapshotAsync(null, ct);

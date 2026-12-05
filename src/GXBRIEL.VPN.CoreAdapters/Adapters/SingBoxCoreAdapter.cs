@@ -197,19 +197,8 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
             rulesArr.Insert(0, new JsonObject { ["action"] = "sniff" });
             rulesArr.Insert(1, new JsonObject { ["action"] = "resolve" });
 
-            config["dns"] ??= new JsonObject
-            {
-                ["servers"] = new JsonArray
-                {
-                    new JsonObject
-                    {
-                        ["tag"] = "dns-direct",
-                        ["type"] = "local",
-                        ["detour"] = "direct"
-                    }
-                }
-            };
-            routeNode["default_domain_resolver"] ??= "dns-direct";
+            config["dns"] ??= BuildSingBoxDnsConfig(profile);
+            routeNode["default_domain_resolver"] ??= "local-dns";
         }
         else
         {
@@ -236,51 +225,99 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
             };
         }
 
-        config["experimental"] = new JsonObject
+        if (profile != null || localHttpPort <= 0)
         {
-            ["clash_api"] = new JsonObject
+            var clashPort = localHttpPort > 0 ? localHttpPort + 3 : 9090;
+            config["experimental"] = new JsonObject
             {
-                ["external_controller"] = "127.0.0.1:9090"
-            }
-        };
+                ["clash_api"] = new JsonObject
+                {
+                    ["external_controller"] = $"127.0.0.1:{clashPort}"
+                }
+            };
+        }
 
         var json = config.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         return Task.FromResult(json);
     }
 
     public Task<string> GenerateTunConfigJsonAsync(ProxyNode node, TunOptions tunOptions, CancellationToken ct = default)
-        => GenerateTunConfigJsonAsync(node, tunOptions, null, ct);
+        => GenerateTunConfigJsonAsync(node, tunOptions, null, 0, 0, 0, ct);
 
     public Task<string> GenerateTunConfigJsonAsync(ProxyNode node, TunOptions tunOptions, RoutingProfile? profile, CancellationToken ct = default)
+        => GenerateTunConfigJsonAsync(node, tunOptions, profile, 0, 0, 0, ct);
+
+    public Task<string> GenerateTunConfigJsonAsync(
+        ProxyNode node,
+        TunOptions tunOptions,
+        RoutingProfile? profile,
+        int localSocksPort,
+        int localHttpPort,
+        int clashApiPort = 0,
+        CancellationToken ct = default)
     {
         var route = profile != null
             ? JsonNode.Parse(GXBRIEL.VPN.CoreAdapters.Routing.SingBoxRoutingCompiler.Compile(profile, ConnectionMode.Tun).ConfigJson)!.AsObject()
             : new JsonObject { ["auto_detect_interface"] = true, ["final"] = "proxy",
                 ["rules"] = new JsonArray { new JsonObject { ["ip_is_private"] = true, ["outbound"] = "direct" } } };
-        route["rules"]!.AsArray().Insert(0, new JsonObject { ["protocol"] = "dns", ["action"] = "hijack-dns" });
+
+        var rulesArr = route["rules"]!.AsArray();
+        rulesArr.Insert(0, new JsonObject { ["protocol"] = "dns", ["action"] = "hijack-dns" });
+        rulesArr.Insert(1, new JsonObject { ["action"] = "sniff" });
+
+        // Prevent IPv6 leaks when tunnel only provides IPv4 connectivity
+        if (string.IsNullOrWhiteSpace(tunOptions.Inet6Address))
+        {
+            rulesArr.Insert(2, new JsonObject { ["ip_version"] = 6, ["outbound"] = "block" });
+        }
+
         route["default_domain_resolver"] = "local-dns";
         var addresses = new JsonArray { tunOptions.Inet4Address };
         if (!string.IsNullOrEmpty(tunOptions.Inet6Address)) addresses.Add(tunOptions.Inet6Address);
+
+        var inbounds = new JsonArray
+        {
+            new JsonObject
+            {
+                ["type"] = "tun",
+                ["tag"] = "tun-in",
+                ["interface_name"] = tunOptions.InterfaceName,
+                ["address"] = addresses,
+                ["auto_route"] = tunOptions.AutoRoute,
+                ["strict_route"] = tunOptions.StrictRoute,
+                ["stack"] = tunOptions.Stack,
+                ["mtu"] = tunOptions.Mtu
+            }
+        };
+
+        if (localSocksPort > 0)
+        {
+            inbounds.Add(new JsonObject
+            {
+                ["type"] = "mixed",
+                ["tag"] = "socks-in",
+                ["listen"] = "127.0.0.1",
+                ["listen_port"] = localSocksPort
+            });
+        }
+
+        if (localHttpPort > 0)
+        {
+            inbounds.Add(new JsonObject
+            {
+                ["type"] = "http",
+                ["tag"] = "http-in",
+                ["listen"] = "127.0.0.1",
+                ["listen_port"] = localHttpPort
+            });
+        }
+
+        var effectiveClashPort = clashApiPort > 0 ? clashApiPort : (localHttpPort > 0 ? localHttpPort + 3 : 9090);
         var config = new JsonObject
         {
             ["log"] = new JsonObject { ["level"] = "warn" },
-            ["dns"] = new JsonObject
-            {
-                ["servers"] = new JsonArray
-                {
-                    new JsonObject { ["tag"] = "remote-dns", ["type"] = "https", ["server"] = "1.1.1.1",
-                        ["path"] = "/dns-query", ["detour"] = "proxy" },
-                    new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = "77.88.8.8", ["detour"] = "direct" }
-                },
-                ["final"] = "remote-dns",
-                ["strategy"] = "prefer_ipv4"
-            },
-            ["inbounds"] = new JsonArray
-            {
-                new JsonObject { ["type"] = "tun", ["tag"] = "tun-in", ["interface_name"] = tunOptions.InterfaceName,
-                    ["address"] = addresses, ["auto_route"] = tunOptions.AutoRoute, ["strict_route"] = tunOptions.StrictRoute,
-                    ["stack"] = tunOptions.Stack, ["mtu"] = tunOptions.Mtu }
-            },
+            ["dns"] = BuildSingBoxDnsConfig(profile),
+            ["inbounds"] = inbounds,
             ["outbounds"] = new JsonArray
             {
                 BuildSingBoxOutbound(node),
@@ -288,9 +325,85 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
                 new JsonObject { ["type"] = "block", ["tag"] = "block" }
             },
             ["route"] = route,
-            ["experimental"] = new JsonObject { ["clash_api"] = new JsonObject { ["external_controller"] = "127.0.0.1:9090" } }
+            ["experimental"] = new JsonObject { ["clash_api"] = new JsonObject { ["external_controller"] = $"127.0.0.1:{effectiveClashPort}" } }
         };
         return Task.FromResult(config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static JsonObject BuildSingBoxDnsConfig(RoutingProfile? profile)
+    {
+        var rawDirect = profile?.DnsSettings?.DirectDnsServer?.Trim();
+        var rawProxy = profile?.DnsSettings?.ProxyDnsServer?.Trim();
+
+        JsonObject localDns;
+        if (string.IsNullOrWhiteSpace(rawDirect) || rawDirect.Equals("local", StringComparison.OrdinalIgnoreCase))
+        {
+            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = "77.88.8.8", ["detour"] = "direct" };
+        }
+        else if (System.Net.IPAddress.TryParse(rawDirect, out _))
+        {
+            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = rawDirect, ["detour"] = "direct" };
+        }
+        else
+        {
+            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "local", ["detour"] = "direct" };
+        }
+
+        JsonObject remoteDns;
+        if (!string.IsNullOrWhiteSpace(rawProxy) && Uri.TryCreate(rawProxy, UriKind.Absolute, out var dohUri) &&
+            dohUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+        {
+            var serverHost = dohUri.Host;
+            var path = string.IsNullOrEmpty(dohUri.AbsolutePath) ? "/dns-query" : dohUri.AbsolutePath;
+            remoteDns = new JsonObject
+            {
+                ["tag"] = "remote-dns",
+                ["type"] = "https",
+                ["server"] = serverHost,
+                ["path"] = path,
+                ["detour"] = "proxy"
+            };
+            if (!System.Net.IPAddress.TryParse(serverHost, out _))
+            {
+                remoteDns["domain_resolver"] = "local-dns";
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(rawProxy) && System.Net.IPAddress.TryParse(rawProxy, out _))
+        {
+            remoteDns = new JsonObject { ["tag"] = "remote-dns", ["type"] = "udp", ["server"] = rawProxy, ["detour"] = "proxy" };
+        }
+        else
+        {
+            remoteDns = new JsonObject
+            {
+                ["tag"] = "remote-dns",
+                ["type"] = "https",
+                ["server"] = "1.1.1.1",
+                ["path"] = "/dns-query",
+                ["detour"] = "proxy"
+            };
+        }
+
+        var dnsConfig = new JsonObject
+        {
+            ["servers"] = new JsonArray { remoteDns, localDns },
+            ["final"] = "remote-dns",
+            ["strategy"] = "prefer_ipv4"
+        };
+
+        if (profile == null || profile.PresetType != RoutingPresetType.FullVpn)
+        {
+            dnsConfig["rules"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["domain_suffix"] = new JsonArray { ".ru", ".su", ".xn--p1ai" },
+                    ["server"] = "local-dns"
+                }
+            };
+        }
+
+        return dnsConfig;
     }
 
     public Task<string> GenerateBatchClientConfigJsonAsync(IReadOnlyList<(ProxyNode Node, int Port)> nodePorts, CancellationToken ct = default)

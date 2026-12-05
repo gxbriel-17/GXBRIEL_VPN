@@ -236,7 +236,7 @@ public sealed class TunOptions
     public bool AutoRoute { get; set; } = true;
     public bool StrictRoute { get; set; } = true;
     public string Stack { get; set; } = "gvisor";
-    public int Mtu { get; set; } = 9000;
+    public int Mtu { get; set; } = 1500;
     public bool Sniff { get; set; } = true;
     public bool DnsLeakProtection { get; set; } = true;
     public List<string> DnsServers { get; set; } = ["1.1.1.1", "8.8.8.8"];

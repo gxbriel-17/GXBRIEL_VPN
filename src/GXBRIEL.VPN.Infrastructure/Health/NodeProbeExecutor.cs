@@ -18,7 +18,7 @@ namespace GXBRIEL.VPN.Infrastructure.Health;
 [SupportedOSPlatform("windows")]
 public sealed class NodeProbeExecutor : INodeProbeExecutor
 {
-    private static IPAddress? GetPrimaryPhysicalInterfaceIp()
+    private static (IPAddress? Ip, string? InterfaceName) GetPrimaryPhysicalInterfaceInfo()
     {
         try
         {
@@ -26,10 +26,16 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 .Where(i => i.OperationalStatus == OperationalStatus.Up &&
                             i.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
                             i.NetworkInterfaceType != NetworkInterfaceType.Tunnel &&
+                            !i.Name.Contains("wintun", StringComparison.OrdinalIgnoreCase) &&
+                            !i.Name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase) &&
                             !i.Description.Contains("wintun", StringComparison.OrdinalIgnoreCase) &&
                             !i.Description.Contains("wireguard", StringComparison.OrdinalIgnoreCase) &&
                             !i.Description.Contains("tap", StringComparison.OrdinalIgnoreCase) &&
-                            !i.Description.Contains("virtual", StringComparison.OrdinalIgnoreCase))
+                            !i.Description.Contains("virtual", StringComparison.OrdinalIgnoreCase) &&
+                            !i.Description.Contains("hyper-v", StringComparison.OrdinalIgnoreCase) &&
+                            !i.Description.Contains("tailscale", StringComparison.OrdinalIgnoreCase) &&
+                            !i.Description.Contains("zerotier", StringComparison.OrdinalIgnoreCase) &&
+                            !i.Description.Contains("wsl", StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(i => i.Speed);
 
             foreach (var nic in activeInterfaces)
@@ -40,46 +46,111 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                     var ip = props.UnicastAddresses
                         .FirstOrDefault(u => u.Address.AddressFamily == AddressFamily.InterNetwork &&
                                              !IPAddress.IsLoopback(u.Address))?.Address;
-                    if (ip != null) return ip;
+                    if (ip != null) return (ip, nic.Name);
                 }
             }
         }
         catch { }
-        return null;
+        return (null, null);
+    }
+
+    private static IPAddress? GetPrimaryPhysicalInterfaceIp() => GetPrimaryPhysicalInterfaceInfo().Ip;
+
+    private static bool CanBindIpv4ForHost(string host, IPAddress? physicalIp)
+    {
+        if (physicalIp == null) return false;
+        if (IPAddress.TryParse(host, out var parsed) && parsed.AddressFamily != AddressFamily.InterNetwork)
+            return false;
+        return true;
     }
 
     private static string InjectDirectInterfaceBinding(string configJson, ICoreAdapter adapter)
     {
         try
         {
-            var physicalIp = GetPrimaryPhysicalInterfaceIp();
-            if (physicalIp == null) return configJson;
-
             var jsonNode = JsonNode.Parse(configJson);
             if (jsonNode == null) return configJson;
 
-            var outbounds = jsonNode["outbounds"]?.AsArray();
-            if (outbounds == null) return configJson;
-
-            foreach (var outbound in outbounds)
+            // Probe cores run beside the active VPN core. They do not need Clash API,
+            // and its fixed 9090 listener collides with the active sing-box instance.
+            if (jsonNode["experimental"] is JsonObject experimental)
             {
-                if (outbound is JsonObject obj)
+                experimental.Remove("clash_api");
+                if (experimental.Count == 0)
                 {
+                    jsonNode.AsObject().Remove("experimental");
+                }
+            }
+
+            var (physicalIp, nicName) = GetPrimaryPhysicalInterfaceInfo();
+            var outbounds = jsonNode["outbounds"]?.AsArray();
+            var isXray = adapter.CoreId.Contains("xray", StringComparison.OrdinalIgnoreCase) ||
+                         adapter.CoreId.Contains("v2ray", StringComparison.OrdinalIgnoreCase);
+            var isSingBox = adapter.CoreId.Contains("sing-box", StringComparison.OrdinalIgnoreCase);
+
+            if (physicalIp != null && outbounds != null)
+            {
+                foreach (var outbound in outbounds)
+                {
+                    if (outbound is not JsonObject obj) continue;
                     var tag = obj["tag"]?.GetValue<string>();
-                    if (tag is "proxy" or "default" || tag?.StartsWith("proxy") == true)
+                    var isTargetOutbound = tag is "proxy" or "default" or "direct" || tag?.StartsWith("proxy") == true;
+                    if (!isTargetOutbound) continue;
+
+                    if (isXray)
                     {
-                        if (adapter.CoreId.Contains("xray", StringComparison.OrdinalIgnoreCase) ||
-                            adapter.CoreId.Contains("v2ray", StringComparison.OrdinalIgnoreCase))
+                        obj["sendThrough"] = physicalIp.ToString();
+                    }
+                    else if (isSingBox)
+                    {
+                        obj["inet4_bind_address"] = physicalIp.ToString();
+                        if (!string.IsNullOrWhiteSpace(nicName))
                         {
-                            obj["sendThrough"] = physicalIp.ToString();
+                            obj["bind_interface"] = nicName;
                         }
                     }
                 }
             }
+
+            if (isSingBox)
+            {
+                if (!string.IsNullOrWhiteSpace(nicName) && jsonNode["route"] is JsonObject routeObj)
+                {
+                    routeObj["default_interface"] = nicName;
+                }
+
+                // Avoid Windows local DNS hijack when TUN is active
+                jsonNode["dns"] = new JsonObject
+                {
+                    ["servers"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["tag"] = "dns-direct",
+                            ["type"] = "udp",
+                            ["server"] = "77.88.8.8",
+                            ["detour"] = "direct"
+                        }
+                    }
+                };
+                if (jsonNode["route"] is JsonObject route2)
+                {
+                    route2["default_domain_resolver"] = "dns-direct";
+                }
+            }
+            else if (isXray && jsonNode["dns"] == null)
+            {
+                jsonNode["dns"] = new JsonObject
+                {
+                    ["servers"] = new JsonArray { "77.88.8.8", "1.1.1.1" }
+                };
+            }
+
             return jsonNode.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
         }
         catch
         {
+            // Preserve the adapter-generated config if optional probe customization fails.
             return configJson;
         }
     }
@@ -183,8 +254,8 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 tcpCts.CancelAfter(TimeSpan.FromMilliseconds(2000));
 
                 var physicalIp = GetPrimaryPhysicalInterfaceIp();
-                using var tcpClient = physicalIp != null
-                    ? new TcpClient(new IPEndPoint(physicalIp, 0))
+                using var tcpClient = CanBindIpv4ForHost(node.Address, physicalIp)
+                    ? new TcpClient(new IPEndPoint(physicalIp!, 0))
                     : new TcpClient();
                 var swTcp = Stopwatch.StartNew();
                 await tcpClient.ConnectAsync(node.Address, node.Port, tcpCts.Token);
@@ -724,8 +795,8 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 tcpCts.CancelAfter(TimeSpan.FromMilliseconds(2000));
                 var physicalIp = GetPrimaryPhysicalInterfaceIp();
-                using var tcpClient = physicalIp != null
-                    ? new TcpClient(new IPEndPoint(physicalIp, 0))
+                using var tcpClient = CanBindIpv4ForHost(node.Address, physicalIp)
+                    ? new TcpClient(new IPEndPoint(physicalIp!, 0))
                     : new TcpClient();
                 var swTcp = Stopwatch.StartNew();
                 await tcpClient.ConnectAsync(node.Address, node.Port, tcpCts.Token);
@@ -1188,6 +1259,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             }
 
             var configJson = await adapter.GenerateBatchClientConfigJsonAsync(nodePortPairs, ct);
+            configJson = InjectDirectInterfaceBinding(configJson, adapter);
             var configPath = Path.Combine(testSessionDir, "config.json");
             await File.WriteAllTextAsync(configPath, configJson, new UTF8Encoding(false), ct);
 

@@ -7,7 +7,7 @@ public sealed class FailoverOptions
 {
     public bool EnableAutoFailover { get; set; } = true;
     public int HealthMonitorIntervalSeconds { get; set; } = 30;
-    public int FailureConfirmationThreshold { get; set; } = 3;
+    public int FailureConfirmationThreshold { get; set; } = 2;
     public double MinimumRelativeImprovement { get; set; } = 0.20; // 20% score improvement required to switch
     public int MinimumAbsoluteImprovementMs { get; set; } = 35; // 35ms lower latency required to switch
     public int MinimumCandidateConfidence { get; set; } = 40;

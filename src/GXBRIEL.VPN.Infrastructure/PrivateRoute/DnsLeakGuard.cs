@@ -30,7 +30,6 @@ public sealed class DnsLeakGuard : IDnsLeakGuard
         lock (_lock)
         {
             if (_isActive) return Task.CompletedTask;
-            _isActive = true;
         }
 
         if (OperatingSystem.IsWindows())
@@ -38,10 +37,12 @@ public sealed class DnsLeakGuard : IDnsLeakGuard
             try
             {
                 DisableSmartNameResolution();
+                lock (_lock) _isActive = true;
                 _logger?.LogInformation("DNS Leak Guard activated (Smart Name Resolution disabled).");
             }
             catch (Exception ex)
             {
+                lock (_lock) _isActive = false;
                 _logger?.LogWarning(ex, "Failed to set Smart Name Resolution registry policy: {Message}", ex.Message);
             }
         }

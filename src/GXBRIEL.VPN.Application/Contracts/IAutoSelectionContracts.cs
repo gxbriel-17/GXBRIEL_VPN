@@ -63,5 +63,15 @@ public interface IAutoNodeSelector
         IReadOnlyDictionary<string, Subscription> subMap,
         AutoSelectionOptions options,
         INodeHealthEngine healthEngine,
+        CancellationToken ct = default)
+        => SelectAndVerifyCandidateAsync(candidates, healthMap, subMap, options, healthEngine, ConnectionMode.SystemProxy, ct);
+
+    Task<AutoSelectionResult> SelectAndVerifyCandidateAsync(
+        IReadOnlyList<ProxyNode> candidates,
+        IReadOnlyDictionary<string, NodeHealth> healthMap,
+        IReadOnlyDictionary<string, Subscription> subMap,
+        AutoSelectionOptions options,
+        INodeHealthEngine healthEngine,
+        ConnectionMode mode,
         CancellationToken ct = default);
 }

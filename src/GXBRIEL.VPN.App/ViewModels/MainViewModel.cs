@@ -216,9 +216,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private readonly IPrivateRouteOrchestrator _privateRouteOrchestrator;
 
+    private readonly HttpClient _httpClient = new();
+
+    private readonly CancellationTokenSource _disposeCts = new();
+
+    private Action<SubscriptionSyncResult>? _syncCompletedHandler;
+
+    private Task? _initializationTask;
+
+    private volatile bool _disposed;
+
+    private volatile bool _shutdownCompleted;
+
     private CancellationTokenSource? _testCts;
 
     private CancellationTokenSource? _searchFilterDebounceCts;
+
+    private CancellationTokenSource? _savePrefsDebounceCts;
 
     private ApplicationUpdateManifest? _latestManifest;
 
@@ -236,7 +250,40 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
 
-    private string _appVersionText = "0.18.0-beta.1";
+    private string _appVersionText = GetAssemblyVersionText();
+
+    private static string GetAssemblyVersionText()
+    {
+        var raw = typeof(MainViewModel).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            var plusIndex = raw.IndexOf('+');
+            return plusIndex > 0 ? raw[..plusIndex] : raw;
+        }
+        return typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "0.18.0";
+    }
+
+    private void ObserveBackgroundTask(Func<Task> work, string context)
+    {
+        if (_disposed) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await work().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                await DispatchToUiAsync(() => StatusMessage = $"{context}: {ex.Message}");
+            }
+        }, _disposeCts.Token);
+    }
 
     [ObservableProperty]
 
@@ -2068,8 +2115,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         var syncService = new SubscriptionSyncService(_repository, fetcher, _subscriptionParser, sanityPolicy, () => GetActiveLocalProxyEndpoint());
         var subscriptionDispatcher = Dispatcher.CurrentDispatcher;
-        syncService.SyncCompleted += result => subscriptionDispatcher.BeginInvoke(
+        _syncCompletedHandler = result => subscriptionDispatcher.BeginInvoke(
             new Action(() => QueueSubscriptionCheck(result.SubscriptionId)), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        syncService.SyncCompleted += _syncCompletedHandler;
         _syncService = syncService;
 
         CoreRegistry coreRegistry = new CoreRegistry();
@@ -2080,15 +2128,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         coreRegistry.RegisterAdapter(new V2FlyCoreAdapter());
 
-        HttpClient httpClient = new HttpClient();
-
-        GitHubReleaseProvider releaseProvider = new GitHubReleaseProvider(httpClient);
+        GitHubReleaseProvider releaseProvider = new GitHubReleaseProvider(_httpClient);
 
         CoreAssetResolver assetResolver = new CoreAssetResolver();
 
         string runtimeCoresDirectory = Path.Combine(AppContext.BaseDirectory, "runtime", "cores");
 
-        _packageManager = new CorePackageManager(runtimeCoresDirectory, coreRegistry, releaseProvider, assetResolver, httpClient);
+        _packageManager = new CorePackageManager(runtimeCoresDirectory, coreRegistry, releaseProvider, assetResolver, _httpClient);
 
         ProtocolCoreCompatibilityService compatibilityService = new ProtocolCoreCompatibilityService(coreRegistry);
 
@@ -2146,8 +2192,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         WindowsPrivacyLockService privacyLockService = new WindowsPrivacyLockService();
 
-        WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync();
-
         DnsLeakGuard dnsLeakGuard = new DnsLeakGuard();
 
         _connectionCoordinator = new ConnectionCoordinator(_repository, _healthRepo, nodeSelector, coreRegistry, _packageManager, _portAllocator, baselineNetworkChecker, modeController, connectionMonitor, eventRepo, _healthEngine, _routingRepo, _desiredStateService, null, null, dnsLeakGuard, privacyLockService);
@@ -2183,67 +2227,85 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
     public void Dispose()
-
     {
+        if (_disposed) return;
+        _disposed = true;
+
+        try { _disposeCts.Cancel(); } catch { }
+        _disposeCts.Dispose();
 
         _searchFilterDebounceCts?.Cancel();
-
         _searchFilterDebounceCts?.Dispose();
-
         _searchFilterDebounceCts = null;
+
+        _savePrefsDebounceCts?.Cancel();
+        _savePrefsDebounceCts?.Dispose();
+        _savePrefsDebounceCts = null;
+
+        _connectionAttemptCts?.Cancel();
+        _connectionAttemptCts?.Dispose();
+        _connectionAttemptCts = null;
+
+        _toastDismissTimer?.Stop();
+        _toastDismissTimer = null;
 
         _durationTimer?.Stop();
         _durationTimer = null;
         StopTrafficGraphAnimation();
 
         _testCts?.Cancel();
-
         _testCts?.Dispose();
+        _testCts = null;
 
-        _subscriptionScheduler?.StopAsync().GetAwaiter().GetResult();
+        if (_syncCompletedHandler != null)
+        {
+            if (_syncService is SubscriptionSyncService concreteSyncService)
+            {
+                concreteSyncService.SyncCompleted -= _syncCompletedHandler;
+            }
+            _syncCompletedHandler = null;
+        }
 
+        _healthEngine.ProgressChanged -= OnHealthProgressChanged;
+        _healthEngine.NodeTested -= OnNodeTested;
+
+        if (!_shutdownCompleted)
+        {
+            try
+            {
+                Task.Run(async () =>
+                {
+                    if (_subscriptionScheduler != null) await _subscriptionScheduler.StopAsync().ConfigureAwait(false);
+                    if (_privateRouteOrchestrator != null) await _privateRouteOrchestrator.StopAsync().ConfigureAwait(false);
+                    if (_connectionCoordinator != null) await _connectionCoordinator.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+                }).Wait(2500);
+            }
+            catch { }
+        }
+
+        (_subscriptionScheduler as IDisposable)?.Dispose();
+        (_appLifecycleCoordinator as IDisposable)?.Dispose();
+        (_automationCoordinator as IDisposable)?.Dispose();
         (_trafficTelemetryProvider as IDisposable)?.Dispose();
+        _httpClient.Dispose();
 
         if (_privateRouteOrchestrator != null)
-
         {
-
             _privateRouteOrchestrator.StateChanged -= OnPrivateRouteStateChanged;
-
             try
-
             {
-
-                _privateRouteOrchestrator.StopAsync().GetAwaiter().GetResult();
-
-                _privateRouteOrchestrator.DisposeAsync().AsTask().GetAwaiter().GetResult();
-
+                Task.Run(async () => await _privateRouteOrchestrator.DisposeAsync().AsTask().ConfigureAwait(false)).Wait(1000);
             }
-
-            catch
-
-            {
-
-            }
-
+            catch { }
         }
-
-
 
         if (_connectionCoordinator != null)
-
         {
-
             _connectionCoordinator.StateChanged -= OnConnectionStateChanged;
-
             _connectionCoordinator.ActiveNodeHealthChanged -= OnActiveNodeHealthChanged;
-
             _connectionCoordinator.NodeDeadDetected -= OnNodeDeadDetected;
-
             _connectionCoordinator.Dispose();
-
         }
-
     }
 
 
@@ -2510,30 +2572,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-    public async Task InitializeAsync(bool isSilentLaunch = false)
-
+    public Task InitializeAsync(bool isSilentLaunch = false)
     {
+        return _initializationTask ??= InitializeCoreAsync(isSilentLaunch);
+    }
 
+    private async Task InitializeCoreAsync(bool isSilentLaunch)
+    {
         try
-
         {
-
-            await _systemProxyManager.DetectAndRecoverStaleProxyAsync();
-
-        }
-
-        catch
-
-        {
-
-        }
-
-
-
-        try
-
-        {
-
             _isLoadingPreferences = true;
 
             CurrentPreferences = UserPreferencesManager.Load();
@@ -2551,14 +2598,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             string text = CurrentPreferences.AutoCountryCode ?? "";
 
             if (!string.IsNullOrEmpty(text))
-
             {
-
                 CountryChoices.Add(CreateCountryChoice(text));
-
             }
-
-
 
             SelectedCountryCode = text;
 
@@ -2583,44 +2625,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             MixedConcurrency = ((MixedConcurrencyOptions.Contains(CurrentPreferences.MixedConcurrency) && CurrentPreferences.MixedConcurrency > 0) ? CurrentPreferences.MixedConcurrency : 10);
 
             if (!string.IsNullOrWhiteSpace(CurrentPreferences.SpeedTestUrl))
-
             {
-
                 SpeedTestUrl = MeasurementPresentation.NormalizeSpeedUrl(CurrentPreferences.SpeedTestUrl);
-
             }
-
-
 
             if (!string.IsNullOrWhiteSpace(CurrentPreferences.RealDelayUrl))
-
             {
-
                 RealDelayUrl = CurrentPreferences.RealDelayUrl;
-
             }
-
-
 
             if (!string.IsNullOrWhiteSpace(CurrentPreferences.DirectDnsText))
-
             {
-
                 DirectDnsText = CurrentPreferences.DirectDnsText;
-
             }
-
-
 
             if (!string.IsNullOrWhiteSpace(CurrentPreferences.ProxyDnsText))
-
             {
-
                 ProxyDnsText = CurrentPreferences.ProxyDnsText;
-
             }
-
-
 
             IsPrivateRouteMode = CurrentPreferences.IsPrivateRouteMode;
 
@@ -2633,152 +2655,95 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ConnectionModeText = ((ConnectionMode == ConnectionMode.Tun) ? "TUN-адаптер (Wintun / Полный перехват на уровне L3)" : "Системный прокси (WinINet / Без прав администратора)");
 
             if (ConnectionMode == ConnectionMode.Tun)
-
             {
-
                 _connectionCoordinator.SetConnectionModeController(new WindowsTunModeController());
-
             }
-
-
 
             IsGroupingByCountry = CurrentPreferences.IsGroupingByCountry;
 
             CurrentSortColumn = (string.IsNullOrWhiteSpace(CurrentPreferences.CurrentSortColumn) ? "Default" : CurrentPreferences.CurrentSortColumn);
 
             CurrentSortDirection = (string.IsNullOrWhiteSpace(CurrentPreferences.CurrentSortDirection) ? "Ascending" : CurrentPreferences.CurrentSortDirection);
-
         }
-
         catch
-
         {
-
         }
-
         finally
-
         {
-
             _isLoadingPreferences = false;
-
         }
-
-
-
-        await _bootstrap.InitializeAsync();
 
         try
-
         {
+            await _bootstrap.InitializeAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = "Ошибка инициализации базы данных: " + ex.Message;
+        }
 
+        try
+        {
             await _packageManager.InitializeAsync();
-
         }
-
         catch
-
         {
-
         }
-
-
 
         try
-
         {
-
             RoutingProfile routingProfile = await _routingRepo.GetDefaultProfileAsync();
-
             ActiveRoutingPreset = routingProfile.Name;
-
             await ReloadCustomDomainRulesAsync(routingProfile.Id);
-
         }
-
         catch
-
         {
-
         }
-
-
 
         try
-
         {
-
             _isLoadingPreferences = true;
-
             StartWithWindows = _startupManager.IsStartupEnabled();
-
         }
-
         finally
-
         {
-
             _isLoadingPreferences = false;
-
         }
 
-
-
         try
-
         {
-
             await _automationCoordinator.InitializeAsync();
-
             await _subscriptionScheduler.StartAsync();
-
         }
-
         catch
-
         {
-
         }
-
-
-
-        await EnsureDefaultSubscriptionsSeededAsync();
-
-        await ReloadSubscriptionsAsync();
-
-        await ReloadNodesAsync();
-
-        ApplyGrouping();
-
-        await ReloadCoresAsync();
 
         try
-
         {
+            await EnsureDefaultSubscriptionsSeededAsync();
+            await ReloadSubscriptionsAsync();
+            await ReloadNodesAsync();
+            ApplyGrouping();
+            await ReloadCoresAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = "Ошибка загрузки каталога серверов: " + ex.Message;
+        }
 
+        try
+        {
             await _appLifecycleCoordinator.InitializeOnStartupAsync(isSilentLaunch);
-
         }
-
         catch
-
         {
-
         }
-
     }
-
-
 
     [RelayCommand]
 
-    private void OpenServerPicker()
-
-    {
-
-        Navigate("Servers");
-
-    }
+    private Task OpenServerPicker() => Navigate("Servers");
 
 
 
@@ -2999,14 +2964,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             }
 
-            else
-
+            else if (status.State is ConnectionState.Disconnected or ConnectionState.Stopping or ConnectionState.Error)
             {
-
                 StopTrafficTimer(resetActiveServer: true);
-
                 ActiveLatencyText = "—";
-
+            }
+            else
+            {
+                // Transient state (Verifying / FailingOver / SelectingCandidate): keep session duration & totals intact
+                ActiveLatencyText = "—";
             }
 
 
@@ -3048,14 +3014,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task PollTrafficAsync(DispatcherTimer timer, Func<Task<TrafficSnapshot>> snapshotFactory)
     {
-        if (_trafficPollInProgress || _durationTimer != timer) return;
+        if (_trafficPollInProgress || _durationTimer != timer || IsWindowSuspended || _disposed) return;
         _trafficPollInProgress = true;
         try
         {
             ConnectionDurationText = (DateTime.UtcNow - _connectedAt).ToString("hh\\:mm\\:ss");
             var snapshot = await snapshotFactory();
             // A previous session must not repopulate the dashboard after disconnect/reconnect.
-            if (_durationTimer != timer) return;
+            if (_durationTimer != timer || IsWindowSuspended || _disposed) return;
             TrafficDownText = FormatTrafficSpeed(snapshot.DownlinkBytesPerSec);
             TrafficUpText = FormatTrafficSpeed(snapshot.UplinkBytesPerSec);
             SessionDownloadedText = FormatTrafficBytes(snapshot.SessionBytesDownloaded);
@@ -4015,20 +3981,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-                using (defaultView.DeferRefresh())
-
+                bool alreadyGrouped = defaultView.GroupDescriptions.Count == 1
+                    && defaultView.GroupDescriptions[0] is PropertyGroupDescription pgd
+                    && pgd.PropertyName == "CountryGroupHeader";
+                bool alreadyUngrouped = defaultView.GroupDescriptions.Count == 0;
+                if ((IsGroupingByCountry && alreadyGrouped) || (!IsGroupingByCountry && alreadyUngrouped))
                 {
+                    return;
+                }
 
+                using (defaultView.DeferRefresh())
+                {
                     defaultView.GroupDescriptions.Clear();
-
                     if (IsGroupingByCountry)
-
                     {
-
                         defaultView.GroupDescriptions.Add(new PropertyGroupDescription("CountryGroupHeader"));
-
                     }
-
                 }
 
             }
@@ -7345,13 +7313,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             else
-
             {
-
                 StatusMessage = ((!string.IsNullOrWhiteSpace(syncResult.ErrorMessage)) ? syncResult.ErrorMessage : $"Не удалось загрузить подписку '{name}' ({syncResult.ErrorType}).");
-
-                IsAddSubModalOpen = false;
-
+                SubscriptionFormError = StatusMessage + " Подписка сохранена, но загрузка не удалась — проверьте URL или выберите режим «Через VPN».";
+                EditingSubscriptionId = sub.Id;
+                SubModalTitle = "Редактировать подписку";
+                SubModalSubmitText = "Сохранить и повторить";
+                IsAddSubModalOpen = true;
             }
 
         }
@@ -7865,17 +7833,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
 
             foreach (Subscription s in await _repository.GetAllSubscriptionsAsync())
-
             {
+                if (SubscriptionItemViewModel.IsLocalSubscriptionUrl(s.Url))
+                {
+                    continue;
+                }
 
                 s.ETag = null;
-
                 s.LastModified = null;
-
                 await _repository.UpdateSubscriptionAsync(s);
-
                 await _syncService.SyncSubscriptionAsync(s.Id);
-
             }
 
 
@@ -7915,11 +7882,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
 
         if (item == null)
-
         {
-
             return;
-
         }
 
 
@@ -7967,11 +7931,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
 
         if (item == null)
-
         {
-
             return;
+        }
 
+        if (item.IsLocalOnly)
+        {
+            StatusMessage = "Локально импортированные узлы не требуют синхронизации по URL.";
+            return;
         }
 
 
@@ -8219,11 +8186,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
 
         if (item == null)
-
         {
-
             return;
-
         }
 
 
@@ -8785,15 +8749,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             RoutingProfile routingProfile = await _routingRepo.GetDefaultProfileAsync();
 
             if (routingProfile != null)
-
             {
-
-                routingProfile.DnsSettings.DirectDnsServer = DirectDnsText.Split(',')[0].Trim();
-
-                routingProfile.DnsSettings.ProxyDnsServer = ProxyDnsText.Split(',')[0].Trim();
-
+                routingProfile.DnsSettings.DirectDnsServer = ExtractCleanDnsAddress(DirectDnsText, "77.88.8.8");
+                routingProfile.DnsSettings.ProxyDnsServer = ExtractCleanDnsAddress(ProxyDnsText, "https://1.1.1.1/dns-query");
                 await _routingRepo.SaveProfileAsync(routingProfile);
-
             }
 
 
@@ -9214,8 +9173,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
+            try
+            {
+                await WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync();
+            }
+            catch { }
+
             WindowsMemoryOptimizer.TrimWorkingSet();
 
+            IsKillSwitchActive = false;
             IsConnected = false;
 
             IsConnecting = false;
@@ -10156,8 +10122,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     foreach (var sub in defaultSubs)
                     {
-                        var res = await _syncService.SyncSubscriptionAsync(sub.Id);
-                        if (res.IsSuccess)
+                        if (_disposeCts.IsCancellationRequested) break;
+                        var res = await _syncService.SyncSubscriptionAsync(sub.Id, _disposeCts.Token);
+                        if (res.IsSuccess && !_disposeCts.IsCancellationRequested)
                         {
                             await DispatchToUiAsync(async () =>
                             {
@@ -10169,7 +10136,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     }
                 }
                 catch { }
-            });
+            }, _disposeCts.Token);
         }
         catch
         {
@@ -10361,7 +10328,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         string countryName = CountryFlagResolver.GetCountryName(norm);
 
-        int num = Nodes.Count((ProxyNodeItemViewModel n) => string.Equals(n.CountryCode, norm, StringComparison.OrdinalIgnoreCase));
+        int num = Nodes.Count((ProxyNodeItemViewModel n) => string.Equals(NodeCountry.GetCode(n.DomainNode), norm, StringComparison.OrdinalIgnoreCase));
 
         string text2 = $"{countryName} ({num})";
 
@@ -10391,17 +10358,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             }
 
-
+            if (!string.IsNullOrEmpty(text))
+            {
+                text = CountryFlagResolver.NormalizeIso(text);
+            }
 
             List<string> source = (
-
                 from n in Nodes
+                select NodeCountry.GetCode(n.DomainNode) into c
+                where !string.IsNullOrEmpty(c) && !c.Equals("XX", StringComparison.OrdinalIgnoreCase) && !c.Equals("GX", StringComparison.OrdinalIgnoreCase)
+                select c).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-                select n.CountryCode into c
-
-                    where !string.IsNullOrEmpty(c) && !c.Equals("XX", StringComparison.OrdinalIgnoreCase)select c).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-
-            if (!string.IsNullOrEmpty(text) && !source.Contains(text, StringComparer.OrdinalIgnoreCase))
+            // Do not clear a persisted country filter while Nodes is empty (e.g. initial load or failed sync).
+            if (Nodes.Count > 0 && !string.IsNullOrEmpty(text) && !source.Contains(text, StringComparer.OrdinalIgnoreCase))
 
             {
 
@@ -10530,49 +10499,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
     private async Task ReconnectForCountryAsync()
-
     {
+        for (int wait = 0; wait < 15 && IsBusy; wait++)
+        {
+            await Task.Delay(200);
+        }
 
         if (IsBusy)
-
         {
-
             return;
-
         }
 
-
-
-        IsBusy = true;
-
-        try
-
+        await DispatchToUiAsync(async () =>
         {
-
-            await _connectionCoordinator.DisconnectAsync();
-
-            _connectionCoordinator.SetCountryFilter(SelectedCountryCode);
-
-            StatusMessage = ((await _connectionCoordinator.ConnectAutoAsync()) ? "Подключено к серверу выбранной страны." : (_connectionCoordinator.CurrentStatus.StatusDetails ?? "Нет доступных серверов выбранной страны."));
-
-        }
-
-        catch (Exception ex)
-
-        {
-
-            StatusMessage = "Не удалось сменить страну: " + ex.Message;
-
-        }
-
-        finally
-
-        {
-
-            IsBusy = false;
-
-        }
-
+            if (IsBusy) return;
+            IsBusy = true;
+            try
+            {
+                await _connectionCoordinator.DisconnectAsync();
+                _connectionCoordinator.SetCountryFilter(SelectedCountryCode);
+                StatusMessage = ((await _connectionCoordinator.ConnectAutoAsync()) ? "Подключено к серверу выбранной страны." : (_connectionCoordinator.CurrentStatus.StatusDetails ?? "Нет доступных серверов выбранной страны."));
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = "Не удалось сменить страну: " + ex.Message;
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        });
     }
 
 
@@ -11202,45 +11158,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
     private void OnNodeTested(NodeProbeResult r)
-
     {
-
-        DispatchToUiAsync(async () =>
-
+        _ = DispatchToUiAsync(async () =>
         {
-
-            ProxyNodeItemViewModel vm = Nodes.FirstOrDefault((ProxyNodeItemViewModel n) => n.Id == r.NodeId);
-
-            if (vm != null)
-
+            try
             {
-
-                NodeHealth nodeHealth = await _healthRepo.GetNodeHealthAsync(r.NodeId);
-
-                if (nodeHealth != null)
-
+                ProxyNodeItemViewModel? vm = Nodes.FirstOrDefault((ProxyNodeItemViewModel n) => n.Id == r.NodeId);
+                if (vm != null)
                 {
+                    NodeHealth? nodeHealth = await _healthRepo.GetNodeHealthAsync(r.NodeId);
+                    if (nodeHealth != null)
+                    {
+                        vm.UpdateHealth(nodeHealth);
+                    }
+                    else
+                    {
+                        vm.UpdateProbeResult(r);
+                    }
 
-                    vm.UpdateHealth(nodeHealth);
-
+                    RecalculateNodeCounts();
                 }
-
-                else
-
-                {
-
-                    vm.UpdateProbeResult(r);
-
-                }
-
-
-
-                RecalculateNodeCounts();
-
             }
-
+            catch
+            {
+            }
         });
-
     }
 
 
@@ -11258,59 +11200,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
     [RelayCommand]
-
-    public void ExitApplication()
-
+    public async Task ExitApplicationAsync()
     {
-
+        if (IsExiting && _shutdownCompleted) return;
         IsExiting = true;
+        StatusMessage = "Завершение работы и восстановление сети...";
 
         try
-
         {
-
             _durationTimer?.Stop();
-
             _durationTimer = null;
-
+            StopTrafficGraphAnimation();
+            _toastDismissTimer?.Stop();
         }
-
-        catch
-
-        {
-
-        }
-
-
+        catch { }
 
         try
-
         {
-
-            if (IsPrivateRouteMode)
-
-            {
-
-                _privateRouteOrchestrator?.StopAsync().GetAwaiter().GetResult();
-
-            }
-
-
-
-            _connectionCoordinator?.DisconnectAsync(CancellationToken.None).GetAwaiter().GetResult();
-
+            using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            if (_subscriptionScheduler != null)
+                await _subscriptionScheduler.StopAsync(shutdownCts.Token);
+            if (IsPrivateRouteMode && _privateRouteOrchestrator != null)
+                await _privateRouteOrchestrator.StopAsync(shutdownCts.Token);
+            if (_connectionCoordinator != null)
+                await _connectionCoordinator.DisconnectAsync(shutdownCts.Token);
         }
-
-        catch
-
+        catch { }
+        finally
         {
-
+            _shutdownCompleted = true;
         }
-
-
 
         System.Windows.Application.Current?.Shutdown(0);
-
     }
 
 
@@ -11395,304 +11316,227 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-    partial void OnIsWindowSuspendedChanged(bool value)
-
+    private void SaveCurrentPreferencesDebounced(Func<Task>? postSaveAsync = null)
     {
+        if (_isLoadingPreferences || _disposed) return;
 
-        if (!value && IsConnected && IsTrafficGraphVisible)
+        _savePrefsDebounceCts?.Cancel();
+        _savePrefsDebounceCts?.Dispose();
+        _savePrefsDebounceCts = new CancellationTokenSource();
+        var token = _savePrefsDebounceCts.Token;
 
+        _ = Task.Run(async () =>
         {
-
-            RenderTrafficGraph();
-
-        }
-
+            try
+            {
+                await Task.Delay(350, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested || _disposed) return;
+                await DispatchToUiAsync(() => SaveCurrentPreferences());
+                if (postSaveAsync != null && !token.IsCancellationRequested)
+                {
+                    await postSaveAsync().ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, token);
     }
 
+    private async Task SyncManualDnsToRoutingProfileAsync()
+    {
+        try
+        {
+            var profile = await _routingRepo.GetDefaultProfileAsync().ConfigureAwait(false);
+            if (profile == null) return;
 
+            var direct = ExtractCleanDnsAddress(DirectDnsText, "77.88.8.8");
+            var proxy = ExtractCleanDnsAddress(ProxyDnsText, "https://1.1.1.1/dns-query");
+            profile.DnsSettings.DirectDnsServer = direct;
+            profile.DnsSettings.ProxyDnsServer = proxy;
+            await _routingRepo.SaveProfileAsync(profile).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private static string ExtractCleanDnsAddress(string? raw, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var first = raw.Split(',')[0].Trim();
+        var parenIdx = first.IndexOf('(');
+        if (parenIdx > 0) first = first[..parenIdx].Trim();
+        return string.IsNullOrWhiteSpace(first) ? fallback : first;
+    }
+
+    partial void OnIsWindowSuspendedChanged(bool value)
+    {
+        if (!value && IsConnected)
+        {
+            ConnectionDurationText = (DateTime.UtcNow - _connectedAt).ToString("hh\\:mm\\:ss");
+            if (IsTrafficGraphVisible)
+            {
+                RenderTrafficGraph();
+            }
+        }
+    }
 
     partial void OnSelectedCoreFilterChanged(string value)
-
     {
-
-        ReloadCoresAsync();
-
+        ObserveBackgroundTask(ReloadCoresAsync, "Ошибка загрузки ядер");
     }
-
-
 
     partial void OnSearchQueryChanged(string value)
-
     {
-
         _searchFilterDebounceCts?.Cancel();
-
         _searchFilterDebounceCts?.Dispose();
-
         _searchFilterDebounceCts = new CancellationTokenSource();
-
         CancellationToken token = _searchFilterDebounceCts.Token;
-
-        Task.Run(async () =>
-
+        _ = Task.Run(async () =>
         {
-
-            _ = 1;
-
             try
-
             {
-
                 await Task.Delay(180, token);
-
                 await DispatchToUiAsync((Action)ApplyNodeFilters);
-
             }
-
             catch (OperationCanceledException)
-
             {
-
             }
-
+            catch (Exception ex)
+            {
+                await DispatchToUiAsync(() => StatusMessage = "Ошибка фильтрации: " + ex.Message);
+            }
         }, token);
-
     }
-
-
 
     partial void OnAutoPurgeDeadOnTestChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
     }
-
-
 
     partial void OnNewSubUrlChanged(string value)
-
     {
-
         SubscriptionFormError = string.Empty;
-
         DetectSubFormat();
-
     }
-
-
 
     partial void OnNewSubUpdateIntervalMinutesChanged(int value)
-
     {
-
         SubscriptionFormError = string.Empty;
-
     }
-
-
 
     partial void OnDirectDnsTextChanged(string value)
-
     {
-
-        SaveCurrentPreferences();
-
+        SaveCurrentPreferencesDebounced(SyncManualDnsToRoutingProfileAsync);
     }
-
-
 
     partial void OnProxyDnsTextChanged(string value)
-
     {
-
-        SaveCurrentPreferences();
-
+        SaveCurrentPreferencesDebounced(SyncManualDnsToRoutingProfileAsync);
     }
-
-
 
     partial void OnSelectedAutomationPresetChanged(string value)
-
     {
-
         SaveCurrentPreferences();
-
     }
-
-
 
     partial void OnAutoSelectEnabledChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
-        SyncAutomationSettingsAsync();
-
+        ObserveBackgroundTask(SyncAutomationSettingsAsync, "Ошибка синхронизации автоматизации");
     }
-
-
 
     partial void OnAutoFailoverEnabledChanged(bool value)
-
     {
-
         _connectionCoordinator?.SetAutoFailoverEnabled(value);
-
         SaveCurrentPreferences();
-
-        SyncAutomationSettingsAsync();
-
+        ObserveBackgroundTask(SyncAutomationSettingsAsync, "Ошибка синхронизации failover");
     }
-
-
 
     partial void OnBackgroundHealthEnabledChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
-        SyncAutomationSettingsAsync();
-
+        ObserveBackgroundTask(SyncAutomationSettingsAsync, "Ошибка синхронизации фоновой проверки");
     }
-
-
 
     partial void OnTestNewNodesAfterUpdateChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
     }
-
-
 
     partial void OnExcludeDeadFromAutoChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
-        SyncAutomationSettingsAsync();
-
+        ObserveBackgroundTask(SyncAutomationSettingsAsync, "Ошибка синхронизации фильтра мёртвых узлов");
     }
-
-
 
     partial void OnHousekeepingEnabledChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
     }
-
-
 
     partial void OnStartWithWindowsChanged(bool value)
-
     {
-
         if (!_isLoadingPreferences)
-
         {
-
             ApplyStartupPreference();
-
-            SyncDesiredStartupSettingsAsync();
-
+            ObserveBackgroundTask(SyncDesiredStartupSettingsAsync, "Ошибка сохранения настроек автозапуска");
         }
-
     }
-
-
 
     partial void OnStartMinimizedChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
-        SyncDesiredStartupSettingsAsync();
-
+        ObserveBackgroundTask(SyncDesiredStartupSettingsAsync, "Ошибка сохранения настроек запуска в трей");
         if (!_isLoadingPreferences && StartWithWindows)
-
         {
-
             ApplyStartupPreference();
-
         }
-
     }
-
-
 
     partial void OnCloseToTrayChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
     }
-
-
 
     partial void OnNotificationsEnabledChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
     }
-
-
 
     partial void OnKillSwitchEnabledChanged(bool value)
-
     {
+        if (!_isLoadingPreferences && value && OperatingSystem.IsWindows())
+        {
+            using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+            if (!new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+            {
+                _isLoadingPreferences = true;
+                KillSwitchEnabled = false;
+                _isLoadingPreferences = false;
+                StatusMessage = "Для работы Kill Switch требуются права администратора Windows.";
+                ShowToast("Kill Switch", "Запустите GXBRIEL VPN от имени администратора для включения аппаратного Kill Switch.", NotificationSeverity.Warning);
+                return;
+            }
+        }
 
         _connectionCoordinator?.SetKillSwitchEnabled(value);
-
         SaveCurrentPreferences();
-
         StatusMessage = (value ? "Kill Switch включён в настройках." : "Kill Switch выключен.");
-
     }
-
-
 
     partial void OnIsGroupingByCountryChanged(bool value)
-
     {
-
         SaveCurrentPreferences();
-
         ApplyGrouping();
-
     }
-
-
 
     partial void OnSpeedTestUrlChanged(string value)
-
     {
-
-        SaveCurrentPreferences();
-
+        SaveCurrentPreferencesDebounced();
     }
 
-
-
     partial void OnRealDelayUrlChanged(string value)
-
     {
-
-        SaveCurrentPreferences();
-
+        SaveCurrentPreferencesDebounced();
     }
 
 
@@ -11730,41 +11574,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
     partial void OnSelectedCountryCodeChanged(string value)
-
     {
-
         if (_refreshingCountryChoices || value == null)
-
         {
-
             return;
-
         }
-
-
 
         _connectionCoordinator?.SetCountryFilter(value);
-
         ApplyNodeFilters();
-
         SaveCurrentPreferences();
 
-        if (!_isLoadingPreferences && IsConnected)
-
+        if (!_isLoadingPreferences && IsConnected && !IsPrivateRouteMode && _connectionCoordinator != null)
         {
-
-            IConnectionCoordinator connectionCoordinator = _connectionCoordinator;
-
-            if (connectionCoordinator != null && connectionCoordinator.IsAutoMode)
-
+            var activeNode = _connectionCoordinator.CurrentStatus.ActiveNode;
+            var shouldSwitch = _connectionCoordinator.IsAutoMode ||
+                               (!string.IsNullOrEmpty(value) && (activeNode == null || !NodeCountry.Matches(activeNode, value)));
+            if (shouldSwitch)
             {
-
-                ReconnectForCountryAsync();
-
+                ObserveBackgroundTask(ReconnectForCountryAsync, "Ошибка смены страны");
             }
-
         }
-
     }
 
 }

@@ -59,6 +59,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     private ProxyNode? _preSleepNode;
     private string? _preSleepCoreId;
     private bool _preSleepIsAuto;
+    private volatile bool _pendingNetworkRecoveryAfterSleep;
     public bool IsAutoMode { get; private set; }
     public bool KillSwitchEnabled
     {
@@ -72,7 +73,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     public void SetConnectionModeController(IConnectionModeController modeController)
     {
         ArgumentNullException.ThrowIfNull(modeController);
+        var previous = _modeController;
         _modeController = modeController;
+        if (!ReferenceEquals(previous, modeController) && previous is IDisposable disposable)
+        {
+            try { disposable.Dispose(); } catch { }
+        }
         _logger?.LogInformation("Connection mode controller changed to {Mode}", modeController.Mode);
     }
 
@@ -231,7 +237,14 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     {
         ct.ThrowIfCancellationRequested();
         IsAutoMode = true;
-        _autoOptions = autoOptions ?? _autoOptions;
+        if (autoOptions != null)
+        {
+            if (string.IsNullOrWhiteSpace(autoOptions.RequiredCountryCode))
+            {
+                autoOptions.RequiredCountryCode = _autoOptions.RequiredCountryCode;
+            }
+            _autoOptions = autoOptions;
+        }
 
         var isNetworkOk = await _baselineChecker.IsNetworkAvailableAsync(ct);
         if (!isNetworkOk)
@@ -275,7 +288,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
                 .Where(c => c.Eligibility is CandidateEligibility.Eligible or CandidateEligibility.EligibleUnknownFallback)
                 .Select(c => c.NodeId).ToHashSet(StringComparer.Ordinal);
             selection = await _nodeSelector.SelectAndVerifyCandidateAsync(allNodes.Where(n => allowedIds.Contains(n.Id)).ToList(),
-                allHealth, allSubs, _autoOptions, _healthEngine, ct);
+                allHealth, allSubs, _autoOptions, _healthEngine, _modeController.Mode, ct);
         }
 
         if (!selection.IsSuccess || selection.SelectedNode == null)
@@ -322,7 +335,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             return false;
         }
 
-        return await TryConnectCandidatesSequenceAsync([node], null, isFailover: false, verifyCandidate: true, ct);
+        return await TryConnectCandidatesSequenceAsync([node], null, isFailover: false, verifyCandidate: false, ct);
     }
 
     private async Task<ProxyNode?> TryGetLastKnownWorkingNodeAsync(
@@ -724,7 +737,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             if (_modeController.Mode == ConnectionMode.Tun && adapter.Capabilities.HasFlag(CoreCapabilities.Tun))
             {
                 var tunOptions = new TunOptions();
-                configJson = await adapter.GenerateTunConfigJsonAsync(node, tunOptions, profile, ct);
+                configJson = await adapter.GenerateTunConfigJsonAsync(node, tunOptions, profile, socksPort, httpPort, httpPort + 3, ct);
             }
             else
             {
@@ -744,6 +757,20 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
                 }
             }
 
+            // Ensure Kill Switch allows the new candidate IP before verification probes run
+            if (_killSwitchEnabled && _privacyLockService is { IsActive: true })
+            {
+                try
+                {
+                    var resolvedIp = await ResolveNodeIpAsync(node.Address, ct);
+                    await _privacyLockService.UpdateEntryServerAsync(resolvedIp, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "Could not pre-allow candidate IP in Privacy Lock: {Message}", ex.Message);
+                }
+            }
+
             var startInfo = new ProcessStartInfo
             {
                 FileName = binaryPath,
@@ -760,6 +787,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             {
                 startInfo.Environment["XRAY_LOCATION_ASSET"] = assetDir;
                 startInfo.Environment["V2RAY_LOCATION_ASSET"] = assetDir;
+                var currentPath = startInfo.Environment.TryGetValue("PATH", out var existingPath) ? existingPath : Environment.GetEnvironmentVariable("PATH");
+                startInfo.Environment["PATH"] = string.IsNullOrEmpty(currentPath)
+                    ? $"{assetDir};{AppContext.BaseDirectory}"
+                    : $"{assetDir};{AppContext.BaseDirectory};{currentPath}";
             }
 
             proc = new Process { StartInfo = startInfo };
@@ -1273,7 +1304,36 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     {
         var revision = Interlocked.Increment(ref _networkAddressChangeCounter);
         var previous = CurrentStatus;
-        if (_disposed || _wasConnectedBeforeSleep || previous.ActiveNode == null ||
+        if (_disposed || _wasConnectedBeforeSleep)
+            return;
+
+        if (_pendingNetworkRecoveryAfterSleep && _preSleepNode != null)
+        {
+            var pendingNode = _preSleepNode;
+            var pendingAuto = _preSleepIsAuto;
+            try
+            {
+                await Task.Delay(1200);
+                if (_disposed || revision != Volatile.Read(ref _networkAddressChangeCounter) || !_pendingNetworkRecoveryAfterSleep)
+                    return;
+
+                var baseline = await _baselineChecker.ProbeBaselineAsync(CancellationToken.None);
+                if (!baseline.IsOk) return;
+
+                _pendingNetworkRecoveryAfterSleep = false;
+                if (pendingAuto)
+                    await ConnectAutoCoreAsync(null, CancellationToken.None);
+                else
+                    await ConnectNodeCoreAsync(pendingNode.Id, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Deferred post-sleep recovery failed.");
+            }
+            return;
+        }
+
+        if (previous.ActiveNode == null ||
             previous.State is not (ConnectionState.Verifying or ConnectionState.Connected or ConnectionState.Degraded or ConnectionState.WaitingForNetwork))
             return;
 
@@ -1395,7 +1455,8 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             var networkReady = false;
             for (var i = 0; i < 5; i++)
             {
-                if (await _baselineChecker.IsNetworkAvailableAsync(ct).ConfigureAwait(false))
+                var baseline = await _baselineChecker.ProbeBaselineAsync(ct).ConfigureAwait(false);
+                if (baseline.IsOk)
                 {
                     networkReady = true;
                     break;
@@ -1406,10 +1467,17 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             ct.ThrowIfCancellationRequested();
             if (!networkReady)
             {
-                TransitionState(ConnectionState.WaitingForNetwork, "Сеть недоступна после выхода из сна.");
+                lock (_stateLock)
+                {
+                    _preSleepNode = node;
+                    _preSleepIsAuto = isAuto;
+                    _pendingNetworkRecoveryAfterSleep = true;
+                }
+                TransitionState(ConnectionState.WaitingForNetwork, "Сеть недоступна после выхода из сна. Автоподключение при появлении интернета...");
                 return;
             }
 
+            _pendingNetworkRecoveryAfterSleep = false;
             if (isAuto)
                 await ConnectAutoCoreAsync(null, ct).ConfigureAwait(false);
             else
@@ -1441,8 +1509,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         try
         {
             var ips = await System.Net.Dns.GetHostAddressesAsync(address, ct);
-            var ipv4 = ips.FirstOrDefault(ip => ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) ?? ips.FirstOrDefault();
-            if (ipv4 != null) return ipv4.ToString();
+            var distinct = ips
+                .Where(ip => ip.AddressFamily is System.Net.Sockets.AddressFamily.InterNetwork or System.Net.Sockets.AddressFamily.InterNetworkV6)
+                .Select(ip => ip.ToString())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinct.Count > 0) return string.Join(",", distinct);
         }
         catch { }
 

@@ -17,6 +17,8 @@ public interface ICoreAdapter
     Task<string> GenerateClientConfigJsonAsync(ProxyNode node, int localSocksPort, int localHttpPort, RoutingProfile? profile, CancellationToken ct = default);
     Task<string> GenerateBatchClientConfigJsonAsync(IReadOnlyList<(ProxyNode Node, int Port)> nodePorts, CancellationToken ct = default);
     Task<string> GenerateTunConfigJsonAsync(ProxyNode node, TunOptions tunOptions, RoutingProfile? profile = null, CancellationToken ct = default);
+    Task<string> GenerateTunConfigJsonAsync(ProxyNode node, TunOptions tunOptions, RoutingProfile? profile, int localSocksPort, int localHttpPort, int clashApiPort = 0, CancellationToken ct = default)
+        => GenerateTunConfigJsonAsync(node, tunOptions, profile, ct);
 }
 
 public interface ICoreProcessManager : IAsyncDisposable, IDisposable

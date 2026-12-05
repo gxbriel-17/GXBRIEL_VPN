@@ -278,6 +278,10 @@
                                 <Setter TargetName="border" Property="BorderBrush" Value="#80EF4444" />
                                 <Setter Property="Foreground" Value="#F87171" />
                             </DataTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="border" Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -526,7 +530,6 @@
                 <!-- 1. HOME — ADAPTIVE LAYOUT ARCHITECTURE V2               -->
                 <!-- ======================================================== -->
                 <ScrollViewer x:Name="HomeScrollViewer"
-                              SizeChanged="Window_SizeChanged"
                               Style="{StaticResource AnimatedPageScroll}"
                               Visibility="{Binding CurrentScreen, Converter={StaticResource ScreenToVis}, ConverterParameter=Home}"
                               VerticalScrollBarVisibility="Auto"
@@ -1324,7 +1327,27 @@
                                   ToolTip="Страна для AUTO и автопереключения. Серверы других стран исключаются."
                                   AutomationProperties.Name="Страна для автоматического подключения" />
                             <TextBlock Text="{Binding ServerListSummary}" Foreground="{DynamicResource BrushTextMuted}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center" />
-                            <Button Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" Margin="10,0,0,0"
+                            <Button Height="30" Padding="10,0" Margin="12,0,0,0"
+                                    Command="{Binding ToggleGroupingByCountryCommand}"
+                                    ToolTip="Группировать список серверов по странам">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                        <Setter Property="Content" Value="📁 По странам" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsGroupingByCountry}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource BrushAccentSoft}" />
+                                                <Setter Property="BorderBrush" Value="{DynamicResource BrushAccentPrimary}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource BrushAccentLight}" />
+                                                <Setter Property="Content" Value="📁 По странам ✓" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <Button Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" Margin="8,0,0,0"
+                                    Command="{Binding ResetSortCommand}" Content="↕ Сорт."
+                                    ToolTip="Сбросить сортировку к рекомендованной" />
+                            <Button Style="{StaticResource SecondaryButton}" Height="30" Padding="10,0" Margin="8,0,0,0"
                                     Command="{Binding ResetSearchFilterCommand}" Content="Сброс"
                                     ToolTip="Сбросить поиск, страну и фильтр" />
                         </WrapPanel>
@@ -1417,6 +1440,7 @@
                                   EnableRowVirtualization="True"
                                   EnableColumnVirtualization="False"
                                   VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                                   VirtualizingPanel.VirtualizationMode="Recycling"
                                   VirtualizingPanel.CacheLength="2"
                                   VirtualizingPanel.CacheLengthUnit="Page"
@@ -1424,7 +1448,36 @@
                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                   CanUserReorderColumns="True"
                                   CanUserResizeColumns="True"
+                                  Sorting="ServersDataGrid_Sorting"
                                   ColumnReordered="ServersDataGrid_ColumnReordered" ContextMenuOpening="ServersDataGrid_ContextMenuOpening">
+                            <DataGrid.GroupStyle>
+                                <GroupStyle>
+                                    <GroupStyle.ContainerStyle>
+                                        <Style TargetType="{x:Type GroupItem}">
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="{x:Type GroupItem}">
+                                                        <StackPanel>
+                                                            <Border Background="{DynamicResource BrushSurfaceSecondary}"
+                                                                    BorderBrush="{DynamicResource BrushBorderSubtle}"
+                                                                    BorderThickness="0,1,0,1"
+                                                                    Padding="12,6">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource BrushTextPrimary}" VerticalAlignment="Center" />
+                                                                    <Border Background="{DynamicResource BrushAccentSoft}" CornerRadius="10" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                                        <TextBlock Text="{Binding ItemCount}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" />
+                                                                    </Border>
+                                                                </StackPanel>
+                                                            </Border>
+                                                            <ItemsPresenter />
+                                                        </StackPanel>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </GroupStyle.ContainerStyle>
+                                </GroupStyle>
+                            </DataGrid.GroupStyle>
                             <DataGrid.CellStyle>
                                 <Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
                                     <Setter Property="Padding" Value="6,0" />
@@ -1674,6 +1727,34 @@
                                                                 </MultiDataTrigger.Conditions>
                                                                 <Setter Property="Background" Value="{DynamicResource BrushWarningSoft}" />
                                                             </MultiDataTrigger>
+                                                            <MultiDataTrigger>
+                                                                <MultiDataTrigger.Conditions>
+                                                                    <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                    <Condition Binding="{Binding Status}" Value="Не поддерживается" />
+                                                                </MultiDataTrigger.Conditions>
+                                                                <Setter Property="Background" Value="{DynamicResource BrushDangerSoft}" />
+                                                            </MultiDataTrigger>
+                                                            <MultiDataTrigger>
+                                                                <MultiDataTrigger.Conditions>
+                                                                    <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                    <Condition Binding="{Binding Status}" Value="Нет сети" />
+                                                                </MultiDataTrigger.Conditions>
+                                                                <Setter Property="Background" Value="{DynamicResource BrushWarningSoft}" />
+                                                            </MultiDataTrigger>
+                                                            <MultiDataTrigger>
+                                                                <MultiDataTrigger.Conditions>
+                                                                    <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                    <Condition Binding="{Binding Status}" Value="Ошибка ядра" />
+                                                                </MultiDataTrigger.Conditions>
+                                                                <Setter Property="Background" Value="{DynamicResource BrushDangerSoft}" />
+                                                            </MultiDataTrigger>
+                                                            <MultiDataTrigger>
+                                                                <MultiDataTrigger.Conditions>
+                                                                    <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                    <Condition Binding="{Binding Status}" Value="Сбой тестового сайта" />
+                                                                </MultiDataTrigger.Conditions>
+                                                                <Setter Property="Background" Value="{DynamicResource BrushWarningSoft}" />
+                                                            </MultiDataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
@@ -1684,16 +1765,25 @@
                                                         <Border.RenderTransform>
                                                             <RotateTransform Angle="0" />
                                                         </Border.RenderTransform>
-                                                        <Border.Triggers>
-                                                            <EventTrigger RoutedEvent="Loaded">
-                                                                <BeginStoryboard>
-                                                                    <Storyboard RepeatBehavior="Forever">
-                                                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
-                                                                                         From="0" To="360" Duration="0:0:0.75" />
-                                                                    </Storyboard>
-                                                                </BeginStoryboard>
-                                                            </EventTrigger>
-                                                        </Border.Triggers>
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsTesting}" Value="True">
+                                                                        <DataTrigger.EnterActions>
+                                                                            <BeginStoryboard x:Name="NodeSpinnerBegin">
+                                                                                <Storyboard RepeatBehavior="Forever">
+                                                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
+                                                                                                     From="0" To="360" Duration="0:0:0.75" />
+                                                                                </Storyboard>
+                                                                            </BeginStoryboard>
+                                                                        </DataTrigger.EnterActions>
+                                                                        <DataTrigger.ExitActions>
+                                                                            <StopStoryboard BeginStoryboardName="NodeSpinnerBegin" />
+                                                                        </DataTrigger.ExitActions>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
                                                         <Path Data="M 5.5,0.5 A 5,5 0 0 1 10.5,5.5" Stroke="{DynamicResource BrushAccentLight}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
                                                     </Border>
 
@@ -1748,6 +1838,34 @@
                                                                             <Condition Binding="{Binding Status}" Value="Ретест..." />
                                                                         </MultiDataTrigger.Conditions>
                                                                         <Setter Property="Foreground" Value="#F59E0B" />
+                                                                    </MultiDataTrigger>
+                                                                    <MultiDataTrigger>
+                                                                        <MultiDataTrigger.Conditions>
+                                                                            <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                            <Condition Binding="{Binding Status}" Value="Не поддерживается" />
+                                                                        </MultiDataTrigger.Conditions>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
+                                                                    </MultiDataTrigger>
+                                                                    <MultiDataTrigger>
+                                                                        <MultiDataTrigger.Conditions>
+                                                                            <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                            <Condition Binding="{Binding Status}" Value="Нет сети" />
+                                                                        </MultiDataTrigger.Conditions>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource BrushWarning}" />
+                                                                    </MultiDataTrigger>
+                                                                    <MultiDataTrigger>
+                                                                        <MultiDataTrigger.Conditions>
+                                                                            <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                            <Condition Binding="{Binding Status}" Value="Ошибка ядра" />
+                                                                        </MultiDataTrigger.Conditions>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
+                                                                    </MultiDataTrigger>
+                                                                    <MultiDataTrigger>
+                                                                        <MultiDataTrigger.Conditions>
+                                                                            <Condition Binding="{Binding IsTesting}" Value="False" />
+                                                                            <Condition Binding="{Binding Status}" Value="Сбой тестового сайта" />
+                                                                        </MultiDataTrigger.Conditions>
+                                                                        <Setter Property="Foreground" Value="{DynamicResource BrushWarning}" />
                                                                     </MultiDataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
@@ -1887,8 +2005,35 @@
                                             <StackPanel Grid.Column="0">
                                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                                     <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,10,0" />
-                                                    <Border Background="{DynamicResource BrushSuccessSoft}" CornerRadius="6" Padding="8,2">
-                                                        <TextBlock Text="{Binding StatusBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushSuccess}" />
+                                                    <Border CornerRadius="6" Padding="8,2">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="{DynamicResource BrushSuccessSoft}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsLocalOnly}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource BrushAccentSoft}" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsError}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource BrushDangerSoft}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding StatusBadge}" FontSize="11" FontWeight="SemiBold">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource BrushSuccess}" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsLocalOnly}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource BrushAccentLight}" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsError}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
                                                     </Border>
                                                 </StackPanel>
                                                 <TextBlock Text="{Binding MaskedUrl}" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,6" />
@@ -1897,9 +2042,11 @@
 
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <Button Style="{StaticResource SecondaryButton}" Height="32" Padding="12,0" Margin="0,0,8,0"
+                                                        Visibility="{Binding IsLocalOnly, Converter={StaticResource InverseBoolToVis}}"
                                                         Command="{Binding DataContext.SyncSingleSubscriptionCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                         CommandParameter="{Binding}" Content="🔄 Обновить" />
                                                 <Button Style="{StaticResource SecondaryButton}" Height="32" Padding="10,0" Margin="0,0,8,0"
+                                                        Visibility="{Binding IsLocalOnly, Converter={StaticResource InverseBoolToVis}}"
                                                         Command="{Binding DataContext.OpenEditSubModalCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                                         CommandParameter="{Binding}" Content="✏️" ToolTip="Редактировать подписку и интервал" />
                                                 <Button Style="{StaticResource SecondaryButton}" Height="32" Padding="10,0"
@@ -2282,7 +2429,47 @@
                                 <Border Style="{StaticResource CardContainer}" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="Режим перенаправления трафика" FontSize="13" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,0,0,8" />
-                                        <TextBlock Text="Системный прокси (WinINet) — безопасный режим без прав администратора" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,14" />
+                                        <TextBlock Text="Системный прокси работает без прав администратора. TUN-адаптер перехватывает весь трафик системы (включая игры и CLI) и требует запуска от имени администратора." FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+                                        <Grid Margin="0,0,0,14">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="10" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" Height="38" Command="{Binding SetConnectionModeCommand}" CommandParameter="SystemProxy"
+                                                    ToolTip="Включить режим системного прокси WinINet (работает без прав администратора)">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                                        <Setter Property="Content" Value="🌐 Системный прокси" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSystemProxyModeActive}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource BrushAccentSoft}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource BrushAccentPrimary}" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource BrushAccentLight}" />
+                                                                <Setter Property="Content" Value="🌐 Системный прокси ✓" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                            <Button Grid.Column="2" Height="38" Command="{Binding SetConnectionModeCommand}" CommandParameter="Tun"
+                                                    ToolTip="Включить режим TUN-адаптера для перехвата всего трафика (требуются права администратора)">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                                        <Setter Property="Content" Value="🛡️ TUN-адаптер (Admin)" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsTunModeActive}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource BrushAccentSoft}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource BrushAccentPrimary}" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource BrushAccentLight}" />
+                                                                <Setter Property="Content" Value="🛡️ TUN-адаптер (Admin) ✓" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                        </Grid>
 
                                         <TextBlock Text="Активный локальный прокси" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,4" />
                                         <TextBlock Text="{Binding ActivePortText}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushAccentLight}" Margin="0,0,0,8" />
@@ -2978,7 +3165,7 @@
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Text" Value="FAIL" />
-                                            <Setter Property="Foreground" Value="{DynamicResource BrushError}" />
+                                            <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding PrivateRouteDiagnosticsReport.TorRuntimeAvailable}" Value="True">
                                                     <Setter Property="Text" Value="OK" />
@@ -3000,7 +3187,7 @@
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Text" Value="FAIL" />
-                                            <Setter Property="Foreground" Value="{DynamicResource BrushError}" />
+                                            <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding PrivateRouteDiagnosticsReport.SingBoxAvailable}" Value="True">
                                                     <Setter Property="Text" Value="OK" />
@@ -3022,7 +3209,7 @@
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Text" Value="FAIL" />
-                                            <Setter Property="Foreground" Value="{DynamicResource BrushError}" />
+                                            <Setter Property="Foreground" Value="{DynamicResource BrushDanger}" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding PrivateRouteDiagnosticsReport.EntryCompatible}" Value="True">
                                                     <Setter Property="Text" Value="OK" />

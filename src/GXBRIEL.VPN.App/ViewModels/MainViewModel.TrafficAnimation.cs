@@ -39,7 +39,7 @@ public sealed partial class MainViewModel
         _trafficAnimationStarted = Stopwatch.GetTimestamp();
         if (_trafficAnimationTimer == null)
         {
-            _trafficAnimationTimer = new DispatcherTimer(DispatcherPriority.Background)
+            _trafficAnimationTimer = new DispatcherTimer(DispatcherPriority.Render)
             { Interval = TimeSpan.FromMilliseconds(1000.0 / 30) };
             _trafficAnimationTimer.Tick += (_, _) => AdvanceTrafficGraphAnimation();
         }

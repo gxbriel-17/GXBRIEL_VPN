@@ -18,7 +18,8 @@ public partial class MainViewModel
         if (_pendingSubscriptionChecks is not { Count: > 0 } || _drainingSubscriptionChecks) return;
         if (IsBusy || IsConnecting || IsAnyTestingRunning || IsConnectionStartPending || IsConnectionStopping) return;
         _drainingSubscriptionChecks = true;
-        Dispatcher.CurrentDispatcher.BeginInvoke(new Action(async () =>
+        var dispatcher = System.Windows.Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        _ = dispatcher.InvokeAsync(async () =>
         {
             var failed = false;
             try
@@ -44,6 +45,6 @@ public partial class MainViewModel
                 _drainingSubscriptionChecks = false;
                 if (!failed) ScheduleSubscriptionChecks();
             }
-        }), DispatcherPriority.ApplicationIdle);
+        }, DispatcherPriority.ApplicationIdle);
     }
 }

@@ -196,78 +196,68 @@ public partial class MainWindow : Window
 
 
 
-    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
-
+    private static bool IsTextInputSource(DependencyObject? source)
     {
-
-        if (!SuppressAutoInitialize && DataContext is MainViewModel vm)
-
+        while (source != null)
         {
+            if (source is TextBoxBase or PasswordBox or ComboBox)
+                return true;
 
-            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            source = source is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(source)
+                : LogicalTreeHelper.GetParent(source);
+        }
 
-            await vm.InitializeAsync(IsSilentLaunch);
+        return false;
+    }
 
-            UserPreferencesManager.RestoreDataGridLayout(ServersDataGrid, vm.CurrentPreferences);
-
-
-
-            if (IsSilentLaunch)
-
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!SuppressAutoInitialize && DataContext is MainViewModel vm)
             {
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                await vm.InitializeAsync(IsSilentLaunch);
+                UserPreferencesManager.RestoreDataGridLayout(ServersDataGrid, vm.CurrentPreferences);
 
-                WindowState = WindowState.Minimized;
-
-                if (vm.CloseToTray)
-
+                if (IsSilentLaunch)
                 {
+                    WindowState = WindowState.Minimized;
+                    if (vm.CloseToTray)
+                    {
+                        Hide();
+                    }
+                }
+            }
 
-                    Hide();
-
+            if (!SuppressAutoInitialize)
+            {
+                var workArea = SystemParameters.WorkArea;
+                if (Height > workArea.Height)
+                {
+                    Height = Math.Max(566, workArea.Height - 30);
                 }
 
+                if (Width > workArea.Width)
+                {
+                    Width = Math.Max(706, workArea.Width - 30);
+                }
             }
 
+            MaxHeight = SystemParameters.WorkArea.Height + 14;
+            MaxWidth = SystemParameters.WorkArea.Width + 14;
+            UpdateMaximizeButtonVisuals();
+            ApplyResponsiveLayout();
+            HomeScrollViewer.ScrollToTop();
         }
-
-
-
-        if (!SuppressAutoInitialize)
-
+        catch (Exception ex)
         {
-
-            var workArea = SystemParameters.WorkArea;
-
-            if (Height > workArea.Height)
-
+            if (DataContext is MainViewModel vm)
             {
-
-                Height = Math.Max(566, workArea.Height - 30);
-
+                vm.StatusMessage = $"Ошибка инициализации окна: {ex.Message}";
             }
-
-            if (Width > workArea.Width)
-
-            {
-
-                Width = Math.Max(706, workArea.Width - 30);
-
-            }
-
         }
-
-
-
-        MaxHeight = SystemParameters.WorkArea.Height + 14;
-
-        MaxWidth = SystemParameters.WorkArea.Width + 14;
-
-        UpdateMaximizeButtonVisuals();
-
-        ApplyResponsiveLayout();
-
-        HomeScrollViewer.ScrollToTop();
-
     }
 
 
@@ -611,79 +601,51 @@ public partial class MainWindow : Window
 
 
     private void Close_Click(object sender, RoutedEventArgs e)
-
     {
-
-        if (DataContext is MainViewModel vm)
-
+        if (DataContext is MainViewModel vm && vm.CloseToTray && !vm.IsExiting)
         {
-
             UserPreferencesManager.SaveDataGridLayout(ServersDataGrid, vm.CurrentPreferences);
-
-            if (vm.CloseToTray && !vm.IsExiting)
-
-            {
-
-                vm.IsWindowSuspended = true;
-
-                Hide();
-
-                GXBRIEL.VPN.Windows.Diagnostics.WindowsMemoryOptimizer.TrimWorkingSet();
-
-                return;
-
-            }
-
+            vm.IsWindowSuspended = true;
+            Hide();
+            GXBRIEL.VPN.Windows.Diagnostics.WindowsMemoryOptimizer.TrimWorkingSet();
+            return;
         }
 
-
-
         Close();
-
     }
 
-
-
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
-
     {
-
         if (DataContext is MainViewModel vm)
-
         {
-
             UserPreferencesManager.SaveDataGridLayout(ServersDataGrid, vm.CurrentPreferences);
-
             if (vm.CloseToTray && !vm.IsExiting)
-
             {
-
                 e.Cancel = true;
-
                 vm.IsWindowSuspended = true;
-
                 Hide();
-
                 GXBRIEL.VPN.Windows.Diagnostics.WindowsMemoryOptimizer.TrimWorkingSet();
-
                 return;
-
             }
-
             else if (!vm.IsExiting)
-
             {
-
-                vm.IsExiting = true;
-
+                // Cancel synchronous close and perform non-blocking async teardown before Shutdown(0)
+                e.Cancel = true;
                 vm.ExitApplicationCommand.Execute(null);
-
+                return;
             }
-
         }
 
         base.OnClosing(e);
+    }
 
+    private void ServersDataGrid_Sorting(object sender, DataGridSortingEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && !string.IsNullOrWhiteSpace(e.Column.SortMemberPath))
+        {
+            e.Handled = true;
+            vm.SortServersByCommand.Execute(e.Column.SortMemberPath);
+        }
     }
 
 
@@ -815,11 +777,13 @@ public partial class MainWindow : Window
 
             }
 
-            if (model.CurrentScreen != "Servers" || IsInteractiveSource(e.OriginalSource as DependencyObject)) return;
+            if (model.CurrentScreen != "Servers" || IsTextInputSource(e.OriginalSource as DependencyObject)) return;
 
             if (Keyboard.Modifiers != ModifierKeys.None && Keyboard.Modifiers != ModifierKeys.Control) return;
 
-            if (key is Key.Enter or Key.Space or Key.Delete && !ServersDataGrid.IsKeyboardFocusWithin) return;
+            if (key is Key.Enter or Key.Space or Key.Delete && (!ServersDataGrid.IsKeyboardFocusWithin || IsInteractiveSource(e.OriginalSource as DependencyObject))) return;
+
+            if (hasControl && key is Key.A or Key.C or Key.V && IsInteractiveSource(e.OriginalSource as DependencyObject)) return;
 
         }
 

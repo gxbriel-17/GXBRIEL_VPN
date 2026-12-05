@@ -2,6 +2,7 @@
 using GXBRIEL.VPN.Application.Contracts;
 using GXBRIEL.VPN.Domain.Enums;
 using GXBRIEL.VPN.Domain.Models;
+using GXBRIEL.VPN.Domain.Security;
 
 namespace GXBRIEL.VPN.Application.Subscriptions;
 
@@ -48,6 +49,20 @@ public sealed class SubscriptionSyncService : ISubscriptionSyncService
                 SubscriptionId = subscriptionId,
                 ErrorType = SubscriptionErrorType.UnknownNetworkError,
                 ErrorMessage = "Подписка не найдена в базе данных.",
+                Duration = sw.Elapsed
+            };
+        }
+
+        var unprotectedUrl = SecretProtector.Unprotect(sub.Url).Trim();
+        if (unprotectedUrl.StartsWith("local://", StringComparison.OrdinalIgnoreCase)
+            || unprotectedUrl.StartsWith("clipboard://", StringComparison.OrdinalIgnoreCase))
+        {
+            var localNodes = await _repository.GetNodesBySubscriptionAsync(subscriptionId, ct);
+            return new SubscriptionSyncResult
+            {
+                IsSuccess = true,
+                SubscriptionId = subscriptionId,
+                ImportedNodeCount = localNodes.Count,
                 Duration = sw.Elapsed
             };
         }

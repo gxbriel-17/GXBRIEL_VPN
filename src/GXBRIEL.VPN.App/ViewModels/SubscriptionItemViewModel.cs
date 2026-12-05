@@ -16,11 +16,17 @@ public sealed partial class SubscriptionItemViewModel : ObservableObject
     public int UpdateIntervalMinutes { get; }
     public string LastStatus { get; }
     public bool IsError { get; }
+    public bool IsLocalOnly { get; }
 
     public string StatusBadge
     {
         get
         {
+            if (IsLocalOnly)
+            {
+                return "Локальная";
+            }
+
             if (!IsError)
             {
                 return "Актуальна";
@@ -54,6 +60,11 @@ public sealed partial class SubscriptionItemViewModel : ObservableObject
     {
         get
         {
+            if (IsLocalOnly)
+            {
+                return $"Локальный импорт · {NodeCount} серверов · Добавлена {LastUpdate}";
+            }
+
             if (IsError)
             {
                 string value = (HttpStatus.HasValue ? $"HTTP {HttpStatus.Value} · " : string.Empty);
@@ -64,23 +75,34 @@ public sealed partial class SubscriptionItemViewModel : ObservableObject
         }
     }
 
+    public static bool IsLocalSubscriptionUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        string unprotected = SecretProtector.Unprotect(url).Trim();
+        return unprotected.StartsWith("local://", StringComparison.OrdinalIgnoreCase)
+            || unprotected.StartsWith("clipboard://", StringComparison.OrdinalIgnoreCase);
+    }
+
     public SubscriptionItemViewModel(Subscription s)
     {
         Id = s.Id;
+        string uri = SecretProtector.Unprotect(s.Url).Trim();
+        IsLocalOnly = IsLocalSubscriptionUrl(s.Url);
         string text = s.Name;
         if (string.IsNullOrWhiteSpace(text))
         {
-            text = ((!Uri.TryCreate(s.Url, UriKind.Absolute, out Uri result)) ? ("Подписка " + s.Id.Substring(0, Math.Min(6, s.Id.Length))) : result.Host);
+            text = ((!Uri.TryCreate(uri, UriKind.Absolute, out Uri? result) || string.IsNullOrWhiteSpace(result.Host))
+                ? ("Подписка " + s.Id.Substring(0, Math.Min(6, s.Id.Length)))
+                : result.Host);
         }
 
         Name = text;
-        string uri = SecretProtector.Unprotect(s.Url);
-        MaskedUrl = SecretMasker.RedactUri(uri);
+        MaskedUrl = IsLocalOnly ? uri : SecretMasker.RedactUri(uri);
         Enabled = s.Enabled;
         NodeCount = s.LastImportedNodeCount;
         UpdateIntervalMinutes = s.UpdateIntervalMinutes;
         HttpStatus = s.LastHttpStatus;
-        IsError = s.LastErrorType != SubscriptionErrorType.None;
+        IsError = !IsLocalOnly && s.LastErrorType != SubscriptionErrorType.None;
         FetchModeText = s.FetchMode switch
         {
             SubscriptionFetchMode.Auto => "Способ: Авто",
@@ -109,8 +131,11 @@ public sealed partial class SubscriptionItemViewModel : ObservableObject
             SubscriptionErrorType.Cancelled => "Отменено",
             _ => (!string.IsNullOrWhiteSpace(s.LastErrorMessage)) ? s.LastErrorMessage : "Сетевая ошибка",
         };
-        LastStatus = (IsError ? ("Ошибка: " + ErrorDescription) : "Актуальна");
-        LastUpdate = s.LastSuccessAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? s.LastAttemptAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+        LastStatus = IsLocalOnly ? "Локальный импорт" : (IsError ? ("Ошибка: " + ErrorDescription) : "Актуальна");
+        DateTime? lastDt = s.LastSuccessAt ?? s.LastAttemptAt;
+        LastUpdate = lastDt.HasValue
+            ? lastDt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+            : "Ещё не обновлялась";
         NextUpdate = ((s.NextUpdateAt.HasValue && s.UpdateIntervalMinutes > 0) ? s.NextUpdateAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "Вручную");
     }
 }

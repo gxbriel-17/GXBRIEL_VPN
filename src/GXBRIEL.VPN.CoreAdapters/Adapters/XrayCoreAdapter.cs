@@ -26,8 +26,8 @@ public sealed class XrayCoreAdapter : ICoreAdapter
             RepositoryOwner = "XTLS",
             RepositoryName = "Xray-core",
             ExecutableNames = ["xray.exe", "xray"],
-            Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.Tun | CoreCapabilities.Routing |
-                           CoreCapabilities.DnsServer | CoreCapabilities.ProcessRouting | CoreCapabilities.TrafficStatsApi |
+            Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.Routing |
+                           CoreCapabilities.DnsServer | CoreCapabilities.TrafficStatsApi |
                            CoreCapabilities.GeoIpRouting | CoreCapabilities.GeoSiteRouting | CoreCapabilities.UdpFullCone |
                            CoreCapabilities.IPv6 | CoreCapabilities.VlessReality | CoreCapabilities.Observatory |
                            CoreCapabilities.Multiprotocol,
@@ -277,8 +277,11 @@ public sealed class XrayCoreAdapter : ICoreAdapter
 
         if (profile?.DnsSettings != null)
         {
-            var directDns = string.IsNullOrWhiteSpace(profile.DnsSettings.DirectDnsServer) ? "77.88.8.8" : profile.DnsSettings.DirectDnsServer;
-            var proxyDns = string.IsNullOrWhiteSpace(profile.DnsSettings.ProxyDnsServer) ? "https://1.1.1.1/dns-query" : profile.DnsSettings.ProxyDnsServer;
+            var rawDirect = string.IsNullOrWhiteSpace(profile.DnsSettings.DirectDnsServer) ? "77.88.8.8" : profile.DnsSettings.DirectDnsServer.Trim();
+            var directDns = rawDirect.Equals("local", StringComparison.OrdinalIgnoreCase) || rawDirect.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                ? "localhost"
+                : rawDirect;
+            var proxyDns = string.IsNullOrWhiteSpace(profile.DnsSettings.ProxyDnsServer) ? "https://1.1.1.1/dns-query" : profile.DnsSettings.ProxyDnsServer.Trim();
 
             config["dns"] = new JsonObject
             {
@@ -308,12 +311,21 @@ public sealed class XrayCoreAdapter : ICoreAdapter
             var rulesArray = routingNode["rules"]?.AsArray();
             if (rulesArray != null)
             {
+                var directIpList = new JsonArray();
+                if (System.Net.IPAddress.TryParse(directDns, out _) && !directDns.Equals("1.1.1.1", StringComparison.Ordinal))
+                {
+                    directIpList.Add(directDns);
+                }
+                directIpList.Add("77.88.8.1");
+                directIpList.Add("77.88.8.2");
+                directIpList.Add("77.88.8.8");
+
                 // Direct DNS queries (Russian DNS goes direct)
                 rulesArray.Insert(0, new JsonObject
                 {
                     ["type"] = "field",
                     ["inboundTag"] = new JsonArray { "dns-in" },
-                    ["ip"] = new JsonArray { directDns, "77.88.8.1", "77.88.8.2", "77.88.8.8" },
+                    ["ip"] = directIpList,
                     ["outboundTag"] = "direct"
                 });
 
@@ -325,12 +337,17 @@ public sealed class XrayCoreAdapter : ICoreAdapter
                     ["outboundTag"] = "proxy"
                 });
 
-                // Direct port 53 traffic to directDns
+                // Direct port 53 traffic to domestic directDns
+                var port53Ips = new JsonArray();
+                foreach (var nodeIp in directIpList)
+                {
+                    port53Ips.Add(nodeIp!.GetValue<string>());
+                }
                 rulesArray.Insert(2, new JsonObject
                 {
                     ["type"] = "field",
                     ["port"] = "53",
-                    ["ip"] = new JsonArray { directDns, "77.88.8.1", "77.88.8.2", "77.88.8.8" },
+                    ["ip"] = port53Ips,
                     ["outboundTag"] = "direct"
                 });
             }

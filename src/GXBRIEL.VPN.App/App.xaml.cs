@@ -30,10 +30,13 @@ public partial class App : System.Windows.Application
                 var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GXBRIEL_VPN", "logs");
                 Directory.CreateDirectory(logDir);
                 File.AppendAllText(Path.Combine(logDir, "crash.log"), $"[{DateTime.UtcNow:O}] UnhandledException: {args.ExceptionObject}\n");
-                
-                var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
-                proxyManager.RestoreSnapshotAsync(null).GetAwaiter().GetResult();
-                GXBRIEL.VPN.Windows.PrivacyLock.WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync().Wait(1500);
+
+                if (_isPrimaryInstance)
+                {
+                    var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
+                    proxyManager.RestoreSnapshotAsync(null).GetAwaiter().GetResult();
+                    GXBRIEL.VPN.Windows.PrivacyLock.WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync().Wait(1500);
+                }
             }
             catch { }
         };
@@ -46,11 +49,12 @@ public partial class App : System.Windows.Application
                 Directory.CreateDirectory(logDir);
                 File.AppendAllText(Path.Combine(logDir, "crash.log"), $"[{DateTime.UtcNow:O}] DispatcherUnhandledException: {args.Exception}\n");
 
-                var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
-                proxyManager.RestoreSnapshotAsync(null).GetAwaiter().GetResult();
-                GXBRIEL.VPN.Windows.PrivacyLock.WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync().Wait(1500);
-
-                // Prevent unhandled Dispatcher UI exceptions from killing the application process
+                // Do NOT tear down active VPN proxy or Privacy Lock on recoverable UI exceptions;
+                // keep the tunnel protected and notify via status if possible.
+                if (MainWindow?.DataContext is MainViewModel vm)
+                {
+                    vm.StatusMessage = $"Ошибка интерфейса: {args.Exception.Message}";
+                }
                 args.Handled = true;
             }
             catch { }
@@ -59,6 +63,7 @@ public partial class App : System.Windows.Application
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
             WriteStartupStage($"ProcessExit code={System.Environment.ExitCode}");
+            if (!_isPrimaryInstance) return;
             try
             {
                 var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
@@ -118,22 +123,40 @@ public partial class App : System.Windows.Application
 
     private SingleInstanceManager? _singleInstanceManager;
     private NotifyIcon? _trayIcon;
+    private ContextMenuStrip? _trayMenu;
+    private Font? _trayMenuBoldFont;
+    private Icon? _trayIconResource;
+    private MainViewModel? _boundTrayViewModel;
+    private Action<string, string, NotificationSeverity>? _trayNotificationHandler;
+    private System.ComponentModel.PropertyChangedEventHandler? _trayPropertyChangedHandler;
+    private volatile bool _isPrimaryInstance;
+    private volatile bool _isExiting;
+    private volatile bool _mainWindowClosed;
+
+    private static bool HasAnotherLiveAppProcess()
+    {
+        try
+        {
+            using var current = System.Diagnostics.Process.GetCurrentProcess();
+            var candidates = System.Diagnostics.Process.GetProcessesByName(current.ProcessName);
+            try
+            {
+                return candidates.Any(p => p.Id != current.Id && p.SessionId == current.SessionId && !p.HasExited);
+            }
+            finally
+            {
+                foreach (var p in candidates) p.Dispose();
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
         WriteStartupStage("Resources loaded; OnStartup");
-        try
-        {
-            var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
-            proxyManager.DetectAndRecoverStaleProxyAsync().GetAwaiter().GetResult();
-        }
-        catch { }
-        // Fail-safe: Clean any orphaned Privacy Lock firewall rules from prior crashes or forced terminations
-        try
-        {
-            _ = GXBRIEL.VPN.Windows.PrivacyLock.WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync();
-        }
-        catch { }
 
         var isSilentLaunch = e.Args.Any(arg => string.Equals(arg, "--silent", StringComparison.OrdinalIgnoreCase));
 
@@ -162,44 +185,57 @@ public partial class App : System.Windows.Application
 
         if (!isFirst)
         {
-            // Secondary instance: forward ShowWindow to existing primary
+            // Secondary instance: forward ShowWindow to existing primary (with a brief retry during startup)
             bool forwarded = false;
-            try
+            for (int attempt = 0; attempt < 2 && !forwarded; attempt++)
             {
-                GrantForegroundPermission();
-
-                var sendTask = Task.Run(() => _singleInstanceManager.SendCommandToExistingInstanceAsync(
-                    IpcCommandType.ShowWindow,
-                    null
-                ));
-
-                if (sendTask.Wait(1200))
+                if (attempt > 0) Thread.Sleep(350);
+                try
                 {
-                    var resp = sendTask.Result;
+                    GrantForegroundPermission();
+                    var resp = Task.Run(() => _singleInstanceManager.SendCommandToExistingInstanceAsync(
+                        IpcCommandType.ShowWindow,
+                        null)).GetAwaiter().GetResult();
                     forwarded = resp != null && resp.Success;
                 }
-            }
-            catch
-            {
-                forwarded = false;
+                catch
+                {
+                    forwarded = false;
+                }
             }
 
-            if (forwarded)
+            if (forwarded || HasAnotherLiveAppProcess())
             {
-                WriteStartupStage("Existing window activated; secondary instance exiting");
+                WriteStartupStage(forwarded
+                    ? "Existing window activated; secondary instance exiting"
+                    : "Existing live process detected; secondary instance exiting without clobbering");
                 _singleInstanceManager.Dispose();
+                _singleInstanceManager = null;
                 Shutdown(0);
                 return;
             }
 
-            // Fallback: If forwarding failed (e.g. stale/zombie instance died or hung without pipe),
-            // do NOT shut down silently leaving the user with nothing!
-            // Clean up and proceed with launching our main window.
+            // Only fall through if the previous owner genuinely died (no live process found)
             try { _singleInstanceManager.Dispose(); } catch { }
             _singleInstanceManager = null;
         }
 
-        // Primary instance: wire IPC handler, then show main window
+        _isPrimaryInstance = true;
+
+        // Clean stale proxy / orphaned firewall rules only after confirming we are the primary instance
+        try
+        {
+            var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
+            proxyManager.DetectAndRecoverStaleProxyAsync().GetAwaiter().GetResult();
+        }
+        catch { }
+
+        try
+        {
+            _ = GXBRIEL.VPN.Windows.PrivacyLock.WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync();
+        }
+        catch { }
+
         if (_singleInstanceManager != null)
         {
             _singleInstanceManager.CommandReceived += OnIpcCommandReceived;
@@ -210,6 +246,7 @@ public partial class App : System.Windows.Application
         {
             IsSilentLaunch = isSilentLaunch
         };
+        mainWindow.Closed += (_, _) => _mainWindowClosed = true;
         MainWindow = mainWindow;
 
         WriteStartupStage("MainWindow constructed");
@@ -221,6 +258,22 @@ public partial class App : System.Windows.Application
         {
             mainWindow.WindowState = WindowState.Minimized;
             mainWindow.Hide();
+
+            // Window.Loaded does not fire until Show() is called, so initialize ViewModel explicitly for silent boot.
+            if (mainWindow.DataContext is MainViewModel vm)
+            {
+                _ = Dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        await vm.InitializeAsync(isSilentLaunch: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteStartupStage($"Silent InitializeAsync failed: {ex.Message}");
+                    }
+                }, System.Windows.Threading.DispatcherPriority.Background);
+            }
         }
         else
         {
@@ -234,9 +287,17 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _isExiting = true;
         WriteStartupStage($"OnExit code={e.ApplicationExitCode}");
-        _trayIcon?.Dispose();
-        _trayIcon = null;
+
+        if (_boundTrayViewModel != null)
+        {
+            if (_trayNotificationHandler != null)
+                _boundTrayViewModel.NotificationDispatched -= _trayNotificationHandler;
+            if (_trayPropertyChangedHandler != null)
+                _boundTrayViewModel.PropertyChanged -= _trayPropertyChangedHandler;
+            _boundTrayViewModel = null;
+        }
 
         try
         {
@@ -249,29 +310,58 @@ public partial class App : System.Windows.Application
 
         try
         {
-            var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
-            proxyManager.RestoreSnapshotAsync(null).GetAwaiter().GetResult();
-            GXBRIEL.VPN.Windows.PrivacyLock.WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync().Wait(1500);
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+            _trayMenu?.Dispose();
+            _trayMenu = null;
+            _trayMenuBoldFont?.Dispose();
+            _trayMenuBoldFont = null;
+            _trayIconResource?.Dispose();
+            _trayIconResource = null;
         }
         catch { }
 
+        if (_isPrimaryInstance)
+        {
+            try
+            {
+                var proxyManager = new GXBRIEL.VPN.Windows.Proxy.SystemProxyManager();
+                proxyManager.RestoreSnapshotAsync(null).GetAwaiter().GetResult();
+                GXBRIEL.VPN.Windows.PrivacyLock.WindowsPrivacyLockService.CleanOrphanedRulesOnStartupAsync().Wait(1500);
+            }
+            catch { }
+        }
+
         _singleInstanceManager?.Release();
         _singleInstanceManager?.Dispose();
+        _singleInstanceManager = null;
         base.OnExit(e);
     }
 
     // ─── Tray Icon ──────────────────────────────────────────────────────────
 
+    private MainViewModel? GetActiveViewModel() => MainWindow?.DataContext as MainViewModel ?? _boundTrayViewModel;
+
     private void InitTrayIcon(MainWindow mainWindow)
     {
+        var loadedIcon = LoadTrayIcon();
+        if (!ReferenceEquals(loadedIcon, SystemIcons.Application))
+        {
+            _trayIconResource = loadedIcon;
+        }
+
         _trayIcon = new NotifyIcon
         {
             Text = "GXBRIEL VPN",
-            Icon = LoadTrayIcon(),
+            Icon = loadedIcon,
             Visible = true,
         };
 
-        // Single-click or Double-click → show window
+        // Single left-click opens/restores the window cleanly without duplicate triggers
         _trayIcon.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
@@ -279,24 +369,26 @@ public partial class App : System.Windows.Application
                 ShowMainWindow();
             }
         };
-        _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
 
         // Context menu
         var menu = new ContextMenuStrip();
+        _trayMenu = menu;
 
         var showItem = new ToolStripMenuItem("Открыть GXBRIEL VPN");
-        showItem.Font = new Font(showItem.Font, System.Drawing.FontStyle.Bold);
+        _trayMenuBoldFont = new Font(showItem.Font, System.Drawing.FontStyle.Bold);
+        showItem.Font = _trayMenuBoldFont;
         showItem.Click += (_, _) => ShowMainWindow();
         menu.Items.Add(showItem);
 
         menu.Items.Add(new ToolStripSeparator());
 
-        var connectItem = new ToolStripMenuItem("Подключить / Отключить");
+        var connectItem = new ToolStripMenuItem("Подключить");
         connectItem.Click += (_, _) =>
         {
-            if (mainWindow.DataContext is MainViewModel vm)
+            var vm = GetActiveViewModel();
+            if (vm != null && vm.HomePowerCommand.CanExecute(null))
             {
-                vm.ToggleConnectionCommand.Execute(null);
+                vm.HomePowerCommand.Execute(null);
             }
         };
         menu.Items.Add(connectItem);
@@ -304,7 +396,8 @@ public partial class App : System.Windows.Application
         var bestServerItem = new ToolStripMenuItem("⚡ Подключить лучший сервер");
         bestServerItem.Click += (_, _) =>
         {
-            if (mainWindow.DataContext is MainViewModel vm)
+            var vm = GetActiveViewModel();
+            if (vm != null && vm.ConnectBestServerCommand.CanExecute(null))
             {
                 vm.ConnectBestServerCommand.Execute(null);
             }
@@ -315,12 +408,12 @@ public partial class App : System.Windows.Application
         countryMenu.DropDownOpening += (_, _) =>
         {
             countryMenu.DropDownItems.Clear();
-            if (mainWindow.DataContext is MainViewModel vm)
+            if (GetActiveViewModel() is MainViewModel vm)
             {
                 var allItem = new ToolStripMenuItem("🌐 Все страны (Автовыбор)", null, (_, _) =>
                 {
                     vm.SelectedCountryCode = "";
-                    if (!vm.IsConnected) vm.ToggleConnectionCommand.Execute(null);
+                    if (!vm.IsConnected && !vm.IsConnecting) vm.ToggleConnectionCommand.Execute(null);
                 })
                 {
                     Checked = string.IsNullOrEmpty(vm.SelectedCountryCode)
@@ -343,7 +436,7 @@ public partial class App : System.Windows.Application
                         var item = new ToolStripMenuItem(title, null, (_, _) =>
                         {
                             vm.SelectedCountryCode = choice.Code;
-                            if (!vm.IsConnected) vm.ToggleConnectionCommand.Execute(null);
+                            if (!vm.IsConnected && !vm.IsConnecting) vm.ToggleConnectionCommand.Execute(null);
                         })
                         {
                             Checked = string.Equals(vm.SelectedCountryCode, choice.Code, StringComparison.OrdinalIgnoreCase)
@@ -358,9 +451,9 @@ public partial class App : System.Windows.Application
         menu.Items.Add(new ToolStripSeparator());
 
         var routingMenu = new ToolStripMenuItem("Маршрутизация");
-        var smartItem = new ToolStripMenuItem("Умный режим", null, (_, _) => { if (mainWindow.DataContext is MainViewModel vm) vm.SelectRoutingPresetCommand.Execute("Smart"); });
-        var fullItem = new ToolStripMenuItem("Весь трафик", null, (_, _) => { if (mainWindow.DataContext is MainViewModel vm) vm.SelectRoutingPresetCommand.Execute("Full"); });
-        var appsItem = new ToolStripMenuItem("Только приложения", null, (_, _) => { if (mainWindow.DataContext is MainViewModel vm) vm.SelectRoutingPresetCommand.Execute("Apps"); });
+        var smartItem = new ToolStripMenuItem("Умный режим", null, (_, _) => GetActiveViewModel()?.SelectRoutingPresetCommand.Execute("Smart"));
+        var fullItem = new ToolStripMenuItem("Весь трафик", null, (_, _) => GetActiveViewModel()?.SelectRoutingPresetCommand.Execute("Full"));
+        var appsItem = new ToolStripMenuItem("Только приложения", null, (_, _) => GetActiveViewModel()?.SelectRoutingPresetCommand.Execute("Apps"));
         routingMenu.DropDownItems.Add(smartItem);
         routingMenu.DropDownItems.Add(fullItem);
         routingMenu.DropDownItems.Add(appsItem);
@@ -369,9 +462,10 @@ public partial class App : System.Windows.Application
         var modeTunItem = new ToolStripMenuItem("Режим: TUN (Весь трафик)");
         modeTunItem.Click += (_, _) =>
         {
-            if (mainWindow.DataContext is MainViewModel vm)
+            if (GetActiveViewModel() is MainViewModel vm)
             {
-                vm.ConnectionMode = ConnectionMode.Tun;
+                if (vm.IsPrivateRouteMode) vm.SetProtectionModeCommand.Execute("Standard");
+                vm.SetConnectionModeCommand.Execute("Tun");
             }
         };
         menu.Items.Add(modeTunItem);
@@ -379,33 +473,41 @@ public partial class App : System.Windows.Application
         var modeProxyItem = new ToolStripMenuItem("Режим: Системный прокси");
         modeProxyItem.Click += (_, _) =>
         {
-            if (mainWindow.DataContext is MainViewModel vm)
+            if (GetActiveViewModel() is MainViewModel vm)
             {
-                vm.ConnectionMode = ConnectionMode.SystemProxy;
+                if (vm.IsPrivateRouteMode) vm.SetProtectionModeCommand.Execute("Standard");
+                vm.SetConnectionModeCommand.Execute("SystemProxy");
             }
         };
         menu.Items.Add(modeProxyItem);
 
         var modePrivateItem = new ToolStripMenuItem("Режим: Private Route (Tor over VPN)");
-        modePrivateItem.Click += (_, _) =>
+        modePrivateItem.Click += (_, _) => GetActiveViewModel()?.SetProtectionModeCommand.Execute("PrivateRoute");
+        menu.Items.Add(modePrivateItem);
+
+        menu.Opening += (_, _) =>
         {
-            if (mainWindow.DataContext is MainViewModel vm)
+            if (GetActiveViewModel() is MainViewModel vm)
             {
-                vm.SetProtectionModeCommand.Execute("PrivateRoute");
+                connectItem.Text = vm.IsConnectionStartPending ? "Отменить подключение"
+                    : (vm.IsConnected || vm.IsConnecting) ? "Отключить VPN"
+                    : "Подключить VPN";
+                bestServerItem.Enabled = vm.ConnectBestServerCommand.CanExecute(null);
+
+                smartItem.Checked = vm.IsSmartRoutingActive;
+                fullItem.Checked = vm.IsFullRoutingActive;
+                appsItem.Checked = vm.IsAppsRoutingActive;
+
+                modeTunItem.Checked = !vm.IsPrivateRouteMode && vm.IsTunModeActive;
+                modeProxyItem.Checked = !vm.IsPrivateRouteMode && vm.IsSystemProxyModeActive;
+                modePrivateItem.Checked = vm.IsPrivateRouteMode;
             }
         };
-        menu.Items.Add(modePrivateItem);
 
         menu.Items.Add(new ToolStripSeparator());
 
         var repairItem = new ToolStripMenuItem("🛠️ Экстренный ремонт сети (Сброс)");
-        repairItem.Click += (_, _) =>
-        {
-            if (mainWindow.DataContext is MainViewModel vm)
-            {
-                vm.EmergencyNetworkResetCommand.Execute(null);
-            }
-        };
+        repairItem.Click += (_, _) => GetActiveViewModel()?.EmergencyNetworkResetCommand.Execute(null);
         menu.Items.Add(repairItem);
 
         menu.Items.Add(new ToolStripSeparator());
@@ -413,7 +515,7 @@ public partial class App : System.Windows.Application
         var exitItem = new ToolStripMenuItem("Выход");
         exitItem.Click += (_, _) =>
         {
-            if (mainWindow.DataContext is MainViewModel vm)
+            if (GetActiveViewModel() is MainViewModel vm)
                 vm.ExitApplicationCommand.Execute(null);
             else
                 Shutdown(0);
@@ -424,33 +526,43 @@ public partial class App : System.Windows.Application
 
         if (mainWindow.DataContext is MainViewModel mainVm)
         {
-            mainVm.NotificationDispatched += (title, message, severity) => Dispatcher.Invoke(() =>
-            {
-                if (!mainVm.NotificationsEnabled) return;
-                var tipIcon = severity switch
-                {
-                    NotificationSeverity.Error => ToolTipIcon.Error,
-                    NotificationSeverity.Warning => ToolTipIcon.Warning,
-                    _ => ToolTipIcon.Info
-                };
-                _trayIcon?.ShowBalloonTip(3500, $"GXBRIEL VPN · {title}", message, tipIcon);
-            });
+            _boundTrayViewModel = mainVm;
 
-            mainVm.PropertyChanged += (_, propArgs) =>
+            _trayNotificationHandler = (title, message, severity) =>
             {
-                if (propArgs.PropertyName is nameof(MainViewModel.IsConnected) or nameof(MainViewModel.ConnectionStateText) or nameof(MainViewModel.SelectedNode))
+                if (_isExiting || Dispatcher.HasShutdownStarted) return;
+                Dispatcher.BeginInvoke(() =>
                 {
-                    Dispatcher.Invoke(() =>
+                    if (_isExiting || _trayIcon == null || !mainVm.NotificationsEnabled) return;
+                    var tipIcon = severity switch
                     {
+                        NotificationSeverity.Error => ToolTipIcon.Error,
+                        NotificationSeverity.Warning => ToolTipIcon.Warning,
+                        _ => ToolTipIcon.Info
+                    };
+                    _trayIcon.ShowBalloonTip(3500, $"GXBRIEL VPN · {title}", message, tipIcon);
+                });
+            };
+            mainVm.NotificationDispatched += _trayNotificationHandler;
+
+            _trayPropertyChangedHandler = (_, propArgs) =>
+            {
+                if (propArgs.PropertyName is nameof(MainViewModel.IsConnected) or nameof(MainViewModel.ConnectionStateText) or nameof(MainViewModel.SelectedNode) or nameof(MainViewModel.ServerNodeLabel))
+                {
+                    if (_isExiting || Dispatcher.HasShutdownStarted) return;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_isExiting || _trayIcon == null) return;
                         var isConn = mainVm.IsConnected;
                         var status = isConn
-                            ? $"GXBRIEL VPN · Подключено: {mainVm.SelectedNode?.DisplayName ?? "VPN"}"
+                            ? $"GXBRIEL VPN · Подключено: {mainVm.ServerNodeLabel}"
                             : "GXBRIEL VPN · Отключено";
                         if (status.Length > 63) status = status[..60] + "...";
                         _trayIcon.Text = status;
                     });
                 }
             };
+            mainVm.PropertyChanged += _trayPropertyChangedHandler;
         }
     }
 
@@ -458,16 +570,21 @@ public partial class App : System.Windows.Application
     {
         void RestoreWindow()
         {
+            if (_isExiting) return;
             try
             {
-                var window = MainWindow;
-                if (window == null || !window.IsLoaded)
+                var window = MainWindow as MainWindow;
+                if (window == null || _mainWindowClosed)
                 {
-                    // If MainWindow was closed or not loaded, recreate it cleanly
-                    var existingVm = (window?.DataContext as MainViewModel);
+                    var existingVm = GetActiveViewModel();
                     window = new MainWindow(existingVm ?? new MainViewModel());
+                    window.Closed += (_, _) => _mainWindowClosed = true;
+                    _mainWindowClosed = false;
                     MainWindow = window;
                 }
+
+                // Ensure first-time show after --silent does not immediately re-hide in Loaded.
+                window.IsSilentLaunch = false;
 
                 if (!window.IsVisible)
                 {
@@ -584,7 +701,7 @@ public partial class App : System.Windows.Application
                 {
                     await vm.StopConnectionForModeAsync(vm.IsPrivateRouteMode);
                 }
-            });
+            }).Task.Unwrap();
         }
 
         await Dispatcher.InvokeAsync(() =>

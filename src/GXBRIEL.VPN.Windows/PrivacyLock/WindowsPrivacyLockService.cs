@@ -124,16 +124,20 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
         // 2. Allow Loopback (127.0.0.1, ::1)
         await RunNetshAsync($"advfirewall firewall add rule name=\"{RulePrefix}ALLOW_LOOPBACK\" dir=out action=allow remoteip=127.0.0.1,::1 enable=yes", ct);
 
-        // 3. Allow Entry Node IP exclusively
+        // 3. Allow Entry Node IP(s) exclusively
         await RunNetshAsync($"advfirewall firewall add rule name=\"{RulePrefix}ALLOW_ENTRY\" dir=out action=allow remoteip=\"{entryIp}\" enable=yes", ct);
 
-        // 4. Allow LAN (if enabled)
+        // 4. Allow DHCP (UDP 67-68) and TUN virtual subnet/interface so TUN + Kill Switch stays functional
+        await RunNetshAsync($"advfirewall firewall add rule name=\"{RulePrefix}ALLOW_DHCP\" dir=out action=allow protocol=UDP localport=68 remoteport=67 enable=yes", ct);
+        await RunNetshAsync($"advfirewall firewall add rule name=\"{RulePrefix}ALLOW_TUN_SUBNET\" dir=out action=allow localip=172.19.0.0/24 enable=yes", ct);
+
+        // 5. Allow LAN (if enabled)
         if (allowLan)
         {
             await RunNetshAsync($"advfirewall firewall add rule name=\"{RulePrefix}ALLOW_LAN\" dir=out action=allow remoteip=\"10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16\" enable=yes", ct);
         }
 
-        // 5. Fail-closed: Set outbound firewall policy to blockoutbound.
+        // 6. Fail-closed: Set outbound firewall policy to blockoutbound.
         // In Windows Firewall, this allows our explicit ALLOW rules to function while dropping all other unroutable traffic without rule precedence conflicts.
         await RunNetshAsync("advfirewall set allprofiles firewallpolicy blockinbound,blockoutbound", ct);
     }
@@ -146,6 +150,8 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
             $"{RulePrefix}BLOCK_ALL",
             $"{RulePrefix}ALLOW_ENTRY",
             $"{RulePrefix}ALLOW_LOOPBACK",
+            $"{RulePrefix}ALLOW_DHCP",
+            $"{RulePrefix}ALLOW_TUN_SUBNET",
             $"{RulePrefix}ALLOW_LAN",
             $"{RulePrefix}ALLOW_DNS_BOOTSTRAP"
         };
@@ -180,6 +186,8 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
                 $"{RulePrefix}BLOCK_ALL",
                 $"{RulePrefix}ALLOW_ENTRY",
                 $"{RulePrefix}ALLOW_LOOPBACK",
+                $"{RulePrefix}ALLOW_DHCP",
+                $"{RulePrefix}ALLOW_TUN_SUBNET",
                 $"{RulePrefix}ALLOW_LAN",
                 $"{RulePrefix}ALLOW_DNS_BOOTSTRAP"
             };
@@ -220,8 +228,14 @@ public sealed class WindowsPrivacyLockService : IPrivacyLockService
         await proc.WaitForExitAsync(ct);
         var stdout = await stdoutTask;
         var stderr = await stderrTask;
+        var output = string.IsNullOrWhiteSpace(stdout) ? stderr : stdout;
 
-        return string.IsNullOrWhiteSpace(stdout) ? stderr : stdout;
+        if (proc.ExitCode != 0 && !arguments.Contains("delete rule", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"netsh exited with code {proc.ExitCode}: {output.Trim()}");
+        }
+
+        return output;
     }
 
     private static bool IsAdministrator()

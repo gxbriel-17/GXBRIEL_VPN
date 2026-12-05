@@ -202,7 +202,7 @@ public static class SingBoxRoutingCompiler
             RoutingTarget.Direct => "direct",
             RoutingTarget.Block => "block",
             RoutingTarget.Proxy => "proxy",
-            RoutingTarget.Private => "private-route",
+            RoutingTarget.Private => "proxy",
             _ => "proxy"
         };
 }

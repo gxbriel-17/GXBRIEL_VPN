@@ -109,16 +109,26 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
         return result;
     }
 
-    public async Task<AutoSelectionResult> SelectAndVerifyCandidateAsync(
+    public Task<AutoSelectionResult> SelectAndVerifyCandidateAsync(
         IReadOnlyList<ProxyNode> candidates,
         IReadOnlyDictionary<string, NodeHealth> healthMap,
         IReadOnlyDictionary<string, Subscription> subMap,
         AutoSelectionOptions options,
         INodeHealthEngine healthEngine,
         CancellationToken ct = default)
+        => SelectAndVerifyCandidateAsync(candidates, healthMap, subMap, options, healthEngine, ConnectionMode.SystemProxy, ct);
+
+    public async Task<AutoSelectionResult> SelectAndVerifyCandidateAsync(
+        IReadOnlyList<ProxyNode> candidates,
+        IReadOnlyDictionary<string, NodeHealth> healthMap,
+        IReadOnlyDictionary<string, Subscription> subMap,
+        AutoSelectionOptions options,
+        INodeHealthEngine healthEngine,
+        ConnectionMode mode,
+        CancellationToken ct = default)
     {
         // First attempt standard selection
-        var initialResult = SelectBestNode(candidates, healthMap, subMap, options);
+        var initialResult = SelectBestNode(candidates, healthMap, subMap, options, mode);
         if (initialResult.IsSuccess && initialResult.RankedCandidates.Any(c => c.Eligibility == CandidateEligibility.Eligible))
         {
             return initialResult;
@@ -198,7 +208,7 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
             updatedHealthMap[nodeId] = newHealth;
         }
 
-        var reResult = SelectBestNode(candidates, updatedHealthMap, subMap, options);
+        var reResult = SelectBestNode(candidates, updatedHealthMap, subMap, options, mode);
         if (reResult.IsSuccess)
         {
             reResult.Reason = $"JIT verified {session.CompletedNodes} candidate nodes. Selected best verified candidate '{reResult.SelectedNode?.DisplayName}'.";

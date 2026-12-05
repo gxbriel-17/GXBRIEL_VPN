@@ -84,8 +84,8 @@ public sealed class CoreRegistry : ICoreRegistry
             ExecutableNames = ["xray.exe", "xray"],
             SupportedPlatforms = [TargetOsPlatform.Windows, TargetOsPlatform.Linux, TargetOsPlatform.MacOS],
             SupportedArchitectures = [TargetCpuArchitecture.X64, TargetCpuArchitecture.Arm64],
-            Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.Tun | CoreCapabilities.Routing |
-                           CoreCapabilities.DnsServer | CoreCapabilities.ProcessRouting | CoreCapabilities.TrafficStatsApi |
+            Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.Routing |
+                           CoreCapabilities.DnsServer | CoreCapabilities.TrafficStatsApi |
                            CoreCapabilities.GeoIpRouting | CoreCapabilities.GeoSiteRouting | CoreCapabilities.UdpFullCone |
                            CoreCapabilities.IPv6 | CoreCapabilities.VlessReality | CoreCapabilities.Observatory |
                            CoreCapabilities.Multiprotocol,

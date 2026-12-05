@@ -18,6 +18,7 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
 
     private CancellationTokenSource? _singBoxStreamCts;
     private Task? _singBoxStreamTask;
+    private int _singBoxClashPort = 9090;
     private double _singBoxDownSpeed;
     private double _singBoxUpSpeed;
     private DateTime _singBoxLastSeen = DateTime.MinValue;
@@ -49,31 +50,33 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
         };
     }
 
-    private void EnsureSingBoxStreaming()
+    private void EnsureSingBoxStreaming(int clashPort)
     {
         lock (_lock)
         {
-            if (_singBoxStreamTask != null && !_singBoxStreamTask.IsCompleted)
+            if (_singBoxStreamTask != null && !_singBoxStreamTask.IsCompleted && _singBoxClashPort == clashPort)
             {
                 return;
             }
 
+            _singBoxClashPort = clashPort;
             _singBoxStreamCts?.Cancel();
             _singBoxStreamCts?.Dispose();
             _singBoxStreamCts = new CancellationTokenSource();
             var ct = _singBoxStreamCts.Token;
 
-            _singBoxStreamTask = Task.Run(() => RunSingBoxStreamLoopAsync(ct), ct);
+            _singBoxStreamTask = Task.Run(() => RunSingBoxStreamLoopAsync(clashPort, ct), ct);
         }
     }
 
-    private async Task RunSingBoxStreamLoopAsync(CancellationToken ct)
+    private async Task RunSingBoxStreamLoopAsync(int clashPort, CancellationToken ct)
     {
+        var url = $"http://127.0.0.1:{clashPort}/traffic";
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:9090/traffic");
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 using var resp = await _clashClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (resp.IsSuccessStatusCode)
                 {
@@ -156,25 +159,30 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
                 IsSupported: false);
         }
 
-        // 1. Try sing-box Clash API (127.0.0.1:9090/traffic) if core is sing-box
+        // 1. Try sing-box Clash API (dynamic port localHttpPort + 3, or 9090 fallback) if core is sing-box
         if (string.Equals(coreId, "sing-box", StringComparison.OrdinalIgnoreCase))
         {
-            EnsureSingBoxStreaming();
+            var clashPort = localHttpPort > 0 && localHttpPort != 17480 ? localHttpPort + 3 : 9090;
+            EnsureSingBoxStreaming(clashPort);
 
+            bool isAlive;
+            double down, up;
+            long sessDown, sessUp;
             lock (_lock)
             {
-                var isAlive = (DateTime.UtcNow - _singBoxLastSeen) < TimeSpan.FromSeconds(3.5);
-                var down = isAlive ? _singBoxDownSpeed : 0;
-                var up = isAlive ? _singBoxUpSpeed : 0;
-
-                _lastSampleTime = now;
-                return new TrafficSnapshot(
-                    _sessionDownloaded,
-                    _sessionUploaded,
-                    down,
-                    up,
-                    IsSupported: true);
+                isAlive = (DateTime.UtcNow - _singBoxLastSeen) < TimeSpan.FromSeconds(3.5);
+                down = isAlive ? _singBoxDownSpeed : 0;
+                up = isAlive ? _singBoxUpSpeed : 0;
+                sessDown = _sessionDownloaded;
+                sessUp = _sessionUploaded;
+                if (isAlive) _lastSampleTime = now;
             }
+
+            if (isAlive)
+            {
+                return new TrafficSnapshot(sessDown, sessUp, down, up, IsSupported: true);
+            }
+            // If Clash API isn't reachable yet, fall through to Wintun interface counter fallback
         }
 
         // 2. Try Xray Stats API (dokodemo-door on localHttpPort + 2) if core is Xray
@@ -273,19 +281,23 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
                                 }
                             }
 
-                            var downSpeed = deltaDown / dt;
-                            var upSpeed = deltaUp / dt;
+                            lock (_lock)
+                            {
+                                var actualDt = Math.Max(0.1, (DateTime.UtcNow - _lastSampleTime).TotalSeconds);
+                                var downSpeed = deltaDown / actualDt;
+                                var upSpeed = deltaUp / actualDt;
 
-                            _sessionDownloaded += deltaDown;
-                            _sessionUploaded += deltaUp;
-                            _lastSampleTime = now;
+                                _sessionDownloaded += deltaDown;
+                                _sessionUploaded += deltaUp;
+                                _lastSampleTime = DateTime.UtcNow;
 
-                            return new TrafficSnapshot(
-                                _sessionDownloaded,
-                                _sessionUploaded,
-                                downSpeed,
-                                upSpeed,
-                                IsSupported: true);
+                                return new TrafficSnapshot(
+                                    _sessionDownloaded,
+                                    _sessionUploaded,
+                                    downSpeed,
+                                    upSpeed,
+                                    IsSupported: true);
+                            }
                         }
                     }
                 }
@@ -361,6 +373,11 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
     {
         lock (_lock)
         {
+            try { _singBoxStreamCts?.Cancel(); } catch { }
+            _singBoxStreamCts?.Dispose();
+            _singBoxStreamCts = null;
+            _singBoxStreamTask = null;
+
             _sessionDownloaded = 0;
             _sessionUploaded = 0;
             _singBoxDownSpeed = 0;
