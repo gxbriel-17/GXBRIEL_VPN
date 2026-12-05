@@ -5483,6 +5483,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             (int Quarantined, int Cleared) lifecycle = await ApplyNodeLifecycleAfterBatchAsync(probeResults.Values);
 
             int purged = AutoPurgeDeadOnTest ? (await PurgeNodesAfterProbeResultsAsync(probeResults.Values, nodeMap)) : 0;
+            int missingCoreCount = probeResults.Values.Count(result => result.FailureType == ProbeFailureType.NoCompatibleCore);
+            int testedAliveCount = probeResults.Values.Count(result => result.IsSuccess && result.HttpLatencyMs > 0);
 
 
 
@@ -5494,9 +5496,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             });
             uiRefreshedInTry = true;
 
-            StatusMessage = $"Комплексный тест завершён: {HealthyNodesCount} доступно ({speedMeasured} со скоростью, {QuarantinedNodesCount} недоступно). Карантин: +{lifecycle.Quarantined}, снято {lifecycle.Cleared}{((purged > 0) ? $", удалено {purged}" : "")}.";
+            string missingCoreNotice = missingCoreCount > 0
+                ? $" Не проверено: {missingCoreCount} без установленного ядра. Установите Xray или sing-box в разделе «Ядра»."
+                : string.Empty;
+            StatusMessage = $"Комплексный тест завершён: проверено {probeResults.Count}, ответили {testedAliveCount}, скорость замерена у {speedMeasured}, недоступно {QuarantinedNodesCount}.{missingCoreNotice} Карантин: +{lifecycle.Quarantined}, снято {lifecycle.Cleared}{((purged > 0) ? $", удалено {purged}" : "")}.";
 
-            ShowToast("Тестирование завершено", $"Проверено серверов: {probeResults.Count} · Доступно: {HealthyNodesCount} · Скорость замерена: {speedMeasured}", NotificationSeverity.Success);
+            ShowToast(missingCoreCount > 0 ? "Тест завершён не полностью" : "Тестирование завершено",
+                $"Проверено: {probeResults.Count} · Ответили: {testedAliveCount} · Скорость: {speedMeasured}" +
+                (missingCoreCount > 0 ? $" · Не проверено (нет ядра): {missingCoreCount}" : string.Empty),
+                missingCoreCount > 0 ? NotificationSeverity.Warning : NotificationSeverity.Success);
 
         }
 
@@ -10211,13 +10219,70 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             var existingSubs = await _repository.GetAllSubscriptionsAsync();
+            const string defaultSubscriptionUrl = "https://raw.githubusercontent.com/VpnforWindowsSub/configs/refs/heads/master/Eternity";
             if (existingSubs != null && existingSubs.Count > 0)
             {
+                var defaultSubscription = existingSubs.FirstOrDefault(subscription =>
+                    string.Equals(subscription.Url.TrimEnd('/'), defaultSubscriptionUrl, StringComparison.OrdinalIgnoreCase));
+
+                if (defaultSubscription != null)
+                {
+                    if (!string.Equals(defaultSubscription.Name, "Default #1", StringComparison.Ordinal))
+                    {
+                        defaultSubscription.Name = "Default #1";
+                        defaultSubscription.UpdatedAt = DateTime.UtcNow;
+                        await _repository.UpdateSubscriptionAsync(defaultSubscription);
+                    }
+                }
+                else
+                {
+                    defaultSubscription = new Subscription
+                    {
+                        Name = "Default #1",
+                        Url = defaultSubscriptionUrl,
+                        Enabled = true,
+                        UpdateIntervalMinutes = 180,
+                        FetchMode = SubscriptionFetchMode.Auto
+                    };
+                    await _repository.AddSubscriptionAsync(defaultSubscription);
+
+                    var seededSubscription = defaultSubscription;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var result = await _syncService.SyncSubscriptionAsync(seededSubscription.Id, _disposeCts.Token);
+                            if (result.IsSuccess && !_disposeCts.IsCancellationRequested)
+                            {
+                                await DispatchToUiAsync(async () =>
+                                {
+                                    await ReloadSubscriptionsAsync();
+                                    await ReloadNodesAsync();
+                                    ApplyGrouping();
+                                });
+                            }
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (Exception ex)
+                        {
+                            await DispatchToUiAsync(() => StatusMessage = "Не удалось обновить Default #1: " + ex.Message);
+                        }
+                    }, _disposeCts.Token);
+                }
+
                 return;
             }
 
             var defaultSubs = new[]
             {
+                new Subscription
+                {
+                    Name = "Default #1",
+                    Url = defaultSubscriptionUrl,
+                    Enabled = true,
+                    UpdateIntervalMinutes = 180,
+                    FetchMode = SubscriptionFetchMode.Auto
+                },
                 new Subscription
                 {
                     Name = "Россия VLESS (Clean Mirror)",
