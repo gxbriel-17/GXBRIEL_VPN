@@ -67,7 +67,7 @@ The solution follows Clean Architecture principles:
 #### Building from Source
 ```powershell
 # Clone the repository
-git clone https://github.com/GxbrieL9/GXBRIEL_VPN.git
+git clone https://github.com/gxbriel-17/GXBRIEL_VPN.git
 cd GXBRIEL_VPN
 
 # Build the solution
@@ -123,7 +123,7 @@ dotnet run --project src/GXBRIEL.VPN.App/GXBRIEL.VPN.App.csproj -c Release
 #### Сборка из исходников
 ```powershell
 # Клонирование репозитория
-git clone https://github.com/GxbrieL9/GXBRIEL_VPN.git
+git clone https://github.com/gxbriel-17/GXBRIEL_VPN.git
 cd GXBRIEL_VPN
 
 # Сборка проекта
