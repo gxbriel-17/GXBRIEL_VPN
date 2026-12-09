@@ -29,6 +29,7 @@ public sealed class LargeCatalogResponsivenessTests
         {
             await model.ReloadNodesAsync();
             Assert.Equal(20000, model.Nodes.Count);
+            Assert.Equal(20000, model.FilteredNodes.Count);
             Assert.True(ticks > 0, "UI dispatcher must process input while node presentation is prepared.");
         }
         finally { timer.Stop(); }
