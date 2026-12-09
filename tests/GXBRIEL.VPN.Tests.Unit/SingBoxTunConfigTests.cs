@@ -38,7 +38,15 @@ public sealed class SingBoxTunConfigTests
             Mtu = 9000
         };
 
-        var configJson = await adapter.GenerateTunConfigJsonAsync(node, tunOptions);
+        var profile = new RoutingProfile
+        {
+            DnsSettings = new DnsRoutingSettings
+            {
+                DirectDnsServer = "77.88.8.8",
+                ProxyDnsServer = "https://1.1.1.1/dns-query"
+            }
+        };
+        var configJson = await adapter.GenerateTunConfigJsonAsync(node, tunOptions, profile);
 
         configJson.Should().NotBeNullOrWhiteSpace();
 
@@ -69,6 +77,9 @@ public sealed class SingBoxTunConfigTests
         dns.Should().NotBeNull();
         dns!["servers"]?.AsArray().Should().NotBeNull();
         dns["servers"]!.AsArray().Should().OnlyContain(s => s!["type"] != null && s["address"] == null);
+        var localDns = dns["servers"]!.AsArray().Single(s => s!["tag"]!.GetValue<string>() == "local-dns");
+        localDns!["type"]!.GetValue<string>().Should().Be("udp");
+        localDns["detour"].Should().BeNull("sing-box rejects a DNS detour to its empty direct outbound");
         parsed["route"]!["rules"]![0]!["action"]!.GetValue<string>().Should().Be("hijack-dns");
     }
 }

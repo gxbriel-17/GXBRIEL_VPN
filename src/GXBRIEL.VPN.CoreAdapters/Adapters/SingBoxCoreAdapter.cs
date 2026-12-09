@@ -209,8 +209,7 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
                     new JsonObject
                     {
                         ["tag"] = "dns-direct",
-                        ["type"] = "local",
-                        ["detour"] = "direct"
+                        ["type"] = "local"
                     }
                 }
             };
@@ -339,15 +338,15 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
         JsonObject localDns;
         if (string.IsNullOrWhiteSpace(firstDirectToken) || firstDirectToken.Equals("local", StringComparison.OrdinalIgnoreCase))
         {
-            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = "77.88.8.8", ["detour"] = "direct" };
+            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = "77.88.8.8" };
         }
         else if (System.Net.IPAddress.TryParse(firstDirectToken, out _))
         {
-            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = firstDirectToken, ["detour"] = "direct" };
+            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "udp", ["server"] = firstDirectToken };
         }
         else
         {
-            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "local", ["detour"] = "direct" };
+            localDns = new JsonObject { ["tag"] = "local-dns", ["type"] = "local" };
         }
 
         JsonObject remoteDns;
