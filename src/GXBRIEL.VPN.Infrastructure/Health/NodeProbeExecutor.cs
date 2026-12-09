@@ -1151,7 +1151,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             // repeatedly hit the batch deadline and restarted unresolved nodes.
             var concurrency = Math.Clamp(options.Concurrency > 0 ? options.Concurrency : 8, 1, 64);
             await RunRealPingBatchWithRetestAsync(groupNodes, coreDef, adapter, binaryPath, options, results, onNodeUpdated,
-                pageSize: Math.Min(64, concurrency * 2), ct);
+                pageSize: Math.Min(64, concurrency * 2), ct, retryDepth: 0);
         }
 
         return results;
@@ -1166,7 +1166,8 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         System.Collections.Concurrent.ConcurrentDictionary<string, NodeProbeResult> results,
         Action<string, NodeProbeResult>? onNodeUpdated,
         int pageSize,
-        CancellationToken ct)
+        CancellationToken ct,
+        int retryDepth)
     {
         if (nodes.Count == 0) return;
 
@@ -1223,12 +1224,30 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         }
 
         // v2rayN parity: Retest the failed part with pageSize / 2
-        if (failedNodes.Count > 0)
+        if (failedNodes.Count > 0 && retryDepth < 1)
         {
             ct.ThrowIfCancellationRequested();
             var nextPageSize = effectivePageSize / 2;
             _logger?.LogInformation("Retesting {Count} nodes with smaller batch size {PageSize}", failedNodes.Count, nextPageSize);
-            await RunRealPingBatchWithRetestAsync(failedNodes, coreDef, adapter, binaryPath, options, results, onNodeUpdated, nextPageSize, ct);
+            await RunRealPingBatchWithRetestAsync(failedNodes, coreDef, adapter, binaryPath, options, results, onNodeUpdated, nextPageSize, ct, retryDepth + 1);
+        }
+        else if (failedNodes.Count > 0)
+        {
+            foreach (var node in failedNodes)
+            {
+                var failure = new NodeProbeResult
+                {
+                    NodeId = node.Id,
+                    Timestamp = DateTime.UtcNow,
+                    LevelReached = ProbeLevel.CoreLaunchAndLocalInbound,
+                    IsSuccess = false,
+                    FailureType = ProbeFailureType.CoreLaunchFailure,
+                    ResultStatus = NodeHealthStatus.Unhealthy,
+                    ErrorMessage = "Проверка остановлена: ядро не запустилось после одного повтора."
+                };
+                results[node.Id] = failure;
+                onNodeUpdated?.Invoke(node.Id, failure);
+            }
         }
     }
 
@@ -1312,7 +1331,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
 
             var probeTimeoutSeconds = options.TimeoutSeconds > 0 ? Math.Min(options.TimeoutSeconds, 15) : 8;
 
-            using var batchTimeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(30, probeTimeoutSeconds * 8)));
+            using var batchTimeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Clamp(probeTimeoutSeconds * 2, 15, 24)));
             using var batchLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, batchTimeoutCts.Token);
             var parallelOptions = new ParallelOptions
             {
@@ -1336,7 +1355,28 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested && batchTimeoutCts.IsCancellationRequested)
             {
-                _logger?.LogWarning("Batch probe timed out after {Seconds}s for {Count} nodes. Retrying unresolved nodes with smaller batches.", Math.Max(30, probeTimeoutSeconds * 6), batch.Count);
+                _logger?.LogWarning("Batch probe timed out after {Seconds}s for {Count} nodes. Unresolved nodes are finalized as timed out.", Math.Clamp(probeTimeoutSeconds * 2, 15, 24), batch.Count);
+                foreach (var (node, _) in nodePortPairs)
+                {
+                    lock (batchResults)
+                    {
+                        if (batchResults.ContainsKey(node.Id))
+                            continue;
+
+                        var timeout = new NodeProbeResult
+                        {
+                            NodeId = node.Id,
+                            Timestamp = DateTime.UtcNow,
+                            LevelReached = ProbeLevel.HttpThroughProxy,
+                            IsSuccess = false,
+                            FailureType = ProbeFailureType.HttpTimeout,
+                            ResultStatus = NodeHealthStatus.Unhealthy,
+                            ErrorMessage = "Проверка узла превысила лимит времени."
+                        };
+                        batchResults[node.Id] = timeout;
+                        onNodeUpdated?.Invoke(node.Id, timeout);
+                    }
+                }
             }
 
             return (true, batchResults);
