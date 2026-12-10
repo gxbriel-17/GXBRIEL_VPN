@@ -730,6 +730,11 @@
                                             </Grid>
                                         </Button>
 
+                                        <WrapPanel Margin="0,10,0,0">
+                                            <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="AUTO" IsChecked="{Binding AutoSelectEnabled}" Margin="0,0,14,4" ToolTip="Автоматический выбор сервера при подключении" AutomationProperties.Name="Автоматический выбор сервера" />
+                                            <CheckBox Style="{StaticResource ModernToggleSwitch}" Content="Автозамена" IsChecked="{Binding AutoFailoverEnabled}" Margin="0,0,0,4" ToolTip="Переключать сервер при сбое или деградации" AutomationProperties.Name="Автоматическая замена сервера" />
+                                        </WrapPanel>
+
                                         <!-- Secondary server actions as a balanced interactive row -->
                                         <Grid Margin="0,10,0,0">
                                             <Grid.ColumnDefinitions>

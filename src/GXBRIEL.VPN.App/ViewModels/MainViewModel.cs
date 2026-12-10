@@ -3477,11 +3477,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             {
 
-                StatusMessage = "Подключение к лучшему серверу (AUTO)...";
+                var useAuto = startOnly || AutoSelectEnabled;
+                var manualNode = SelectedNode;
+                if (!useAuto && manualNode == null)
+                {
+                    StatusMessage = "Выберите сервер вручную или включите AUTO.";
+                    return;
+                }
 
+                StatusMessage = useAuto ? "Подключение к лучшему серверу (AUTO)..." : "Подключение к выбранному серверу...";
                 _connectionCoordinator.SetCountryFilter(SelectedCountryCode);
 
-                var connected = await _connectionCoordinator.ConnectAutoAsync(ct: attemptCts.Token);
+                var connected = useAuto
+                    ? await _connectionCoordinator.ConnectAutoAsync(ct: attemptCts.Token)
+                    : await _connectionCoordinator.ConnectNodeAsync(manualNode!.Id, attemptCts.Token);
                 attemptCts.Token.ThrowIfCancellationRequested();
                 if (connected)
 

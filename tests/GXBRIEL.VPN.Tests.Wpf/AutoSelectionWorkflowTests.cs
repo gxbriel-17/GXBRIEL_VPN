@@ -68,6 +68,38 @@ public sealed class AutoSelectionWorkflowTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public Task PowerUsesConfiguredSelectionMode(bool auto) => WpfHost.RunAsync(async () =>
+    {
+        var model = PresentationFixture.CreateModel();
+        PresentationFixture.Set(model, "_autoSelectEnabled", auto);
+        PresentationFixture.Set(model, "_selectedNode", model.Nodes[0]);
+        var automatic = 0;
+        var manual = 0;
+        var coordinator = DispatchProxy.Create<IConnectionCoordinator, ConnectionActionTests.ConnectionProxy>();
+        ((ConnectionActionTests.ConnectionProxy)(object)coordinator).Handler = (method, args) =>
+        {
+            switch (method.Name)
+            {
+                case "get_CurrentStatus": return new ActiveConnectionStatus();
+                case "SetCountryFilter": return null;
+                case "ConnectAutoAsync": automatic++; return Task.FromResult(false);
+                case "ConnectNodeAsync":
+                    Assert.Equal(model.Nodes[0].Id, (string?)args![0]);
+                    manual++;
+                    return Task.FromResult(false);
+                default: throw new InvalidOperationException(method.Name);
+            }
+        };
+        PresentationFixture.Set(model, "_connectionCoordinator", coordinator);
+        await model.ToggleConnectionCommand.ExecuteAsync(null);
+        Assert.Equal(auto ? 1 : 0, automatic);
+        Assert.Equal(auto ? 0 : 1, manual);
+        Assert.False(model.IsBusy);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public Task ManualTestsCannotStartDuringConnection(bool combined) => WpfHost.RunAsync(async () =>
     {
         var model = PresentationFixture.CreateModel();
