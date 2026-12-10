@@ -183,6 +183,78 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         HealthTestOptions options,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(node);
+        ArgumentNullException.ThrowIfNull(options);
+
+        if (string.IsNullOrWhiteSpace(node.Address) || node.Port <= 0 || node.Port > 65535)
+        {
+            return new NodeProbeResult
+            {
+                NodeId = node.Id,
+                Timestamp = DateTime.UtcNow,
+                LevelReached = ProbeLevel.StaticValidation,
+                IsSuccess = false,
+                FailureType = ProbeFailureType.UnsupportedProtocol,
+                ResultStatus = NodeHealthStatus.Unsupported,
+                ErrorMessage = "Node has invalid host address or port."
+            };
+        }
+
+        var compatibleDefs = _compatibilityService.GetCompatibleDefinitions(node);
+        if (compatibleDefs.Count == 0)
+        {
+            return new NodeProbeResult
+            {
+                NodeId = node.Id,
+                Timestamp = DateTime.UtcNow,
+                LevelReached = ProbeLevel.StaticValidation,
+                IsSuccess = false,
+                FailureType = ProbeFailureType.UnsupportedProtocol,
+                ResultStatus = NodeHealthStatus.Unsupported,
+                ErrorMessage = $"Protocol {node.Protocol} with {node.Transport}/{node.Security} is not supported by any registered core."
+            };
+        }
+
+        // A definition in the catalog is not sufficient: only adapters that can
+        // generate this protocol and have an installed executable are runnable.
+        var runnableCores = GetRunnableCoreCandidates(node, compatibleDefs);
+
+        if (runnableCores.Count == 0)
+        {
+            return new NodeProbeResult
+            {
+                NodeId = node.Id,
+                Timestamp = DateTime.UtcNow,
+                LevelReached = ProbeLevel.StaticValidation,
+                IsSuccess = false,
+                FailureType = ProbeFailureType.NoCompatibleCore,
+                ResultStatus = NodeHealthStatus.Unsupported,
+                ErrorMessage = $"No installed core adapter can run {node.Protocol} ({node.Transport}/{node.Security})."
+            };
+        }
+
+        NodeProbeResult? lastResult = null;
+        foreach (var candidate in runnableCores)
+        {
+            ct.ThrowIfCancellationRequested();
+            var attempt = await ProbeNodeWithCoreAsync(node, options, candidate.Definition.Id, ct);
+            if (attempt.IsSuccess)
+                return attempt;
+
+            lastResult = attempt;
+            _logger?.LogWarning("Core {CoreId} failed probe for node {NodeId} ({FailureType}); trying the next compatible installed core.",
+                candidate.Definition.Id, node.Id, attempt.FailureType);
+        }
+
+        return lastResult!;
+    }
+
+    private async Task<NodeProbeResult> ProbeNodeWithCoreAsync(
+        ProxyNode node,
+        HealthTestOptions options,
+        string selectedCoreId,
+        CancellationToken ct)
+    {
         var result = new NodeProbeResult
         {
             NodeId = node.Id,
@@ -211,7 +283,17 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             return result;
         }
 
-        var coreDef = compatibleDefs[0];
+        var coreDef = compatibleDefs.FirstOrDefault(definition =>
+            string.Equals(definition.Id, selectedCoreId, StringComparison.OrdinalIgnoreCase));
+        if (coreDef == null)
+        {
+            result.IsSuccess = false;
+            result.FailureType = ProbeFailureType.NoCompatibleCore;
+            result.ResultStatus = NodeHealthStatus.Unsupported;
+            result.ErrorMessage = $"Selected core '{selectedCoreId}' is not compatible with this node.";
+            return result;
+        }
+
         var adapter = _coreRegistry.GetAdapter(coreDef.Id);
         var binaryPath = _packageManager.GetCoreExecutablePath(coreDef.Id);
 
@@ -342,7 +424,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             }
 
             // Wait for local SOCKS or HTTP port readiness
-            var isSocksReady = await WaitForLocalPortAsync("127.0.0.1", socksPort, TimeSpan.FromSeconds(6), ct);
+            var isSocksReady = await WaitForLocalPortAsync("127.0.0.1", socksPort, TimeSpan.FromSeconds(6), ct, coreProc);
             if (!isSocksReady || coreProc.HasExited)
             {
                 result.IsSuccess = false;
@@ -546,10 +628,13 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         var compatibleDefs = _compatibilityService.GetCompatibleDefinitions(node);
         if (compatibleDefs.Count == 0) return emptyResult;
 
-        var coreDef = compatibleDefs[0];
-        var adapter = _coreRegistry.GetAdapter(coreDef.Id);
-        var binaryPath = _packageManager.GetCoreExecutablePath(coreDef.Id);
-        if (adapter == null || string.IsNullOrEmpty(binaryPath) || !File.Exists(binaryPath)) return emptyResult with { RawSource = "NoCompatibleCore" };
+        var selected = GetRunnableCoreCandidates(node, compatibleDefs).FirstOrDefault();
+        if (selected.Definition == null || selected.Adapter == null || string.IsNullOrWhiteSpace(selected.BinaryPath))
+            return emptyResult with { RawSource = "NoCompatibleCore" };
+
+        var coreDef = selected.Definition;
+        var adapter = selected.Adapter;
+        var binaryPath = selected.BinaryPath;
 
         var (socksPort, httpPort) = await _portAllocator.AllocatePortPairAsync(ct);
         var testSessionDir = Path.Combine(AppContext.BaseDirectory, "runtime", "temp", "speed", Guid.NewGuid().ToString("N"));
@@ -597,7 +682,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 jobObject.AssignProcess(coreProc);
             }
 
-            var isSocksReady = await WaitForLocalPortAsync("127.0.0.1", socksPort, TimeSpan.FromSeconds(6), ct);
+            var isSocksReady = await WaitForLocalPortAsync("127.0.0.1", socksPort, TimeSpan.FromSeconds(6), ct, coreProc);
             if (!isSocksReady || coreProc.HasExited)
             {
                 return new SpeedMeasurementDetails(0, 0, 0, 0, 0, timestampUtc, "CoreFailedToListen");
@@ -673,7 +758,20 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         }
     }
 
-    private static async Task<bool> WaitForLocalPortAsync(string host, int port, TimeSpan timeout, CancellationToken ct)
+    private List<(CoreDefinition Definition, ICoreAdapter? Adapter, string? BinaryPath)> GetRunnableCoreCandidates(
+        ProxyNode node,
+        IReadOnlyList<CoreDefinition> compatibleDefinitions) =>
+        compatibleDefinitions
+            .Select(definition => (Definition: definition,
+                Adapter: _coreRegistry.GetAdapter(definition.Id),
+                BinaryPath: _packageManager.GetCoreExecutablePath(definition.Id)))
+            .Where(candidate => candidate.Adapter != null &&
+                                candidate.Adapter.Supports(node.Protocol, node.Transport, node.Security) &&
+                                !string.IsNullOrWhiteSpace(candidate.BinaryPath) &&
+                                File.Exists(candidate.BinaryPath))
+            .ToList();
+
+    private static async Task<bool> WaitForLocalPortAsync(string host, int port, TimeSpan timeout, CancellationToken ct, Process? coreProcess = null)
     {
         var sw = Stopwatch.StartNew();
         ReadOnlyMemory<byte> socks5Greeting = new byte[] { 0x05, 0x01, 0x00 };
@@ -682,6 +780,9 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         while (sw.Elapsed < timeout)
         {
             ct.ThrowIfCancellationRequested();
+            if (coreProcess?.HasExited == true)
+                return false;
+
             try
             {
                 using var tcp = new TcpClient();

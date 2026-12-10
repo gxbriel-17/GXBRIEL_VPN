@@ -13,8 +13,8 @@ public sealed class FailoverOptions
     public int MinimumCandidateConfidence { get; set; } = 40;
     public TimeSpan PerformanceSwitchHoldDown { get; set; } = TimeSpan.FromMinutes(3);
     public int MaxCandidatesPerAttempt { get; set; } = 3;
-    public int CandidateVerificationTimeoutSeconds { get; set; } = 15;
-    public int OverallConnectionTimeoutSeconds { get; set; } = 30;
+    public int CandidateVerificationTimeoutSeconds { get; set; } = 8;
+    public int OverallConnectionTimeoutSeconds { get; set; } = 60;
     public TimeSpan CooldownAuthenticationFailure { get; set; } = TimeSpan.FromMinutes(30);
     public TimeSpan CooldownTimeoutFailure { get; set; } = TimeSpan.FromMinutes(5);
     public TimeSpan CooldownGenericFailure { get; set; } = TimeSpan.FromMinutes(5);

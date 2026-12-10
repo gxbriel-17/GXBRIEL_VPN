@@ -7561,17 +7561,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         {
 
-            foreach (Subscription s in await _repository.GetAllSubscriptionsAsync())
+            IReadOnlyList<Subscription> subscriptions = await _repository.GetAllSubscriptionsAsync();
+            var results = new List<SubscriptionSyncResult>();
+
+            foreach (Subscription s in subscriptions)
             {
                 if (SubscriptionItemViewModel.IsLocalSubscriptionUrl(s.Url))
                 {
                     continue;
                 }
 
-                s.ETag = null;
-                s.LastModified = null;
-                await _repository.UpdateSubscriptionAsync(s);
-                await _syncService.SyncSubscriptionAsync(s.Id);
+                results.Add(await _syncService.SyncSubscriptionAsync(s.Id));
             }
 
 
@@ -7580,7 +7580,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             await ReloadNodesAsync();
 
-            StatusMessage = $"Синхронизация завершена. Всего серверов: {Nodes.Count}.";
+            int attempted = results.Count;
+            int succeeded = results.Count(result => result.IsSuccess);
+            int failed = attempted - succeeded;
+            int imported = results.Where(result => result.IsSuccess).Sum(result => result.ImportedNodeCount);
+
+            StatusMessage = failed == 0
+                ? $"Синхронизация завершена: обновлено подписок {succeeded}. Импортировано узлов: {imported}. Всего серверов: {Nodes.Count}."
+                : $"Синхронизация завершена с ошибками: обновлено {succeeded} из {attempted}, не удалось обновить {failed}. Сохранён предыдущий список серверов.";
 
         }
 

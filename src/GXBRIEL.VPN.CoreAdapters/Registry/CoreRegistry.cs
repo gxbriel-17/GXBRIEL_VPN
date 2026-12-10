@@ -90,7 +90,7 @@ public sealed class CoreRegistry : ICoreRegistry
                            CoreCapabilities.IPv6 | CoreCapabilities.VlessReality | CoreCapabilities.Observatory |
                            CoreCapabilities.Multiprotocol,
             SupportedProtocols = [ProxyProtocol.Vless, ProxyProtocol.Vmess, ProxyProtocol.Trojan, ProxyProtocol.Shadowsocks, ProxyProtocol.Socks, ProxyProtocol.Http, ProxyProtocol.Wireguard],
-            SupportedTransports = [TransportType.Tcp, TransportType.Kcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Xhttp, TransportType.Quic],
+            SupportedTransports = [TransportType.Tcp, TransportType.Kcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Xhttp],
             SupportedSecurities = [SecurityType.None, SecurityType.Tls, SecurityType.Reality],
             ConfigFormat = ConfigFormat.Json,
             VersionCommand = "version",
@@ -124,7 +124,8 @@ public sealed class CoreRegistry : ICoreRegistry
                            CoreCapabilities.NativeUrlTest | CoreCapabilities.GeoIpRouting | CoreCapabilities.GeoSiteRouting |
                            CoreCapabilities.RuleSetSrs | CoreCapabilities.UdpFullCone | CoreCapabilities.IPv6 |
                            CoreCapabilities.VlessReality | CoreCapabilities.Hysteria2 | CoreCapabilities.Tuic |
-                           CoreCapabilities.Wireguard | CoreCapabilities.ClashApi | CoreCapabilities.Multiprotocol,
+                           CoreCapabilities.Wireguard | CoreCapabilities.ClashApi | CoreCapabilities.Multiprotocol |
+                           CoreCapabilities.InsecureTls,
             SupportedProtocols = [ProxyProtocol.Vless, ProxyProtocol.Vmess, ProxyProtocol.Trojan, ProxyProtocol.Shadowsocks, ProxyProtocol.Hysteria2, ProxyProtocol.Tuic, ProxyProtocol.Wireguard, ProxyProtocol.Socks, ProxyProtocol.Http, ProxyProtocol.Naive],
             SupportedTransports = [TransportType.Tcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Quic, TransportType.Xhttp, TransportType.Kcp],
             SupportedSecurities = [SecurityType.None, SecurityType.Tls, SecurityType.Reality],

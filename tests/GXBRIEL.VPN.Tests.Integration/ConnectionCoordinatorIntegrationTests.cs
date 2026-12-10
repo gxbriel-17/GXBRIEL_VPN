@@ -303,7 +303,7 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
 
         var task = (Task<bool>)method.Invoke(coordinator,
-            [new[] { node }, "xray", false, true, CancellationToken.None])!;
+            [new[] { node }, "xray", false, true, CancellationToken.None, null])!;
         Assert.False(await task);
 
         Assert.True(jobs.Job.Disposed);
@@ -423,12 +423,111 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
         Assert.Equal(ConnectionState.Connected, coordinator.CurrentStatus.State);
     }
 
-    private ConnectionCoordinator CreateCoordinator(IDesiredStateService? desired = null, IJobObjectFactory? jobs = null) =>
-        new(_subRepo, _healthRepo, _selector, _coreRegistry, _packageManager, _portAllocator,
+    [Fact]
+    public async Task AutoConnectDoesNotRunSeparateHealthBatchBeforeTunnelVerification()
+    {
+        var node = await AddHealthyNodeAsync("cached-health-stale");
+        var health = (await _healthRepo.GetNodeHealthAsync(node.Id))!;
+        health.LastTestedAt = DateTime.UtcNow.AddDays(-1);
+        await _healthRepo.SaveNodeHealthAsync(health);
+        _packageManager.BinaryPath = Environment.ProcessPath!;
+        _coreRegistry.Adapter = new TestConfigAdapter { IsValid = true };
+        _coreRegistry.Core.LaunchArgumentsTemplate = "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"";
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        _portAllocator.HttpPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        _monitor.ProbeResults.Enqueue(false);
+        await using var coordinator = CreateCoordinator();
+
+        Assert.False(await coordinator.ConnectAutoAsync());
+
+        Assert.Equal(0, _healthEngine.RunTestCalls);
+        Assert.Equal(1, _monitor.ProbeCalls);
+    }
+
+    [SkippableFact]
+    public async Task AutoConnectStopsAStalledTunnelProbeAtTheOverallDeadline()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+        var node = await AddHealthyNodeAsync("stalled-probe");
+        _packageManager.BinaryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        _coreRegistry.Adapter = new TestConfigAdapter { IsValid = true };
+        _coreRegistry.Core.LaunchArgumentsTemplate = "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"";
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        _portAllocator.HttpPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        _monitor.ProbeOverride = async ct =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return false;
+        };
+        await using var coordinator = CreateCoordinator();
+        typeof(ConnectionCoordinator)
+            .GetField("_failoverOptions", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(coordinator, new FailoverOptions { OverallConnectionTimeoutSeconds = 1 });
+        using var safetyCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+
+        var connected = await coordinator.ConnectAutoAsync(ct: safetyCts.Token);
+
+        Assert.False(connected);
+        Assert.InRange(timer.Elapsed.TotalSeconds, 0.8, 4.5);
+        Assert.Equal(ConnectionState.Error, coordinator.CurrentStatus.State);
+        Assert.Contains("превышено время подключения", coordinator.CurrentStatus.StatusDetails, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, _monitor.ProbeCalls);
+    }
+
+    [SkippableFact]
+    public async Task AutoConnectUsesEachCandidatesCompatibleCoreDuringTunnelVerification()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+        var xrayNode = await AddHealthyNodeAsync("a-xray", protocol: ProxyProtocol.Vless);
+        var singBoxNode = await AddHealthyNodeAsync("b-sing-box", protocol: ProxyProtocol.Hysteria2);
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        _portAllocator.HttpPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        _packageManager.BinaryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        _coreRegistry.Adapter = new TestConfigAdapter
+        {
+            IsValid = true,
+            SupportedProtocols = new HashSet<ProxyProtocol> { ProxyProtocol.Vless }
+        };
+        _coreRegistry.SingBoxAdapter = new TestConfigAdapter
+        {
+            CoreId = "sing-box",
+            IsValid = true,
+            SupportedProtocols = new HashSet<ProxyProtocol> { ProxyProtocol.Hysteria2 }
+        };
+        _coreRegistry.Core.LaunchArgumentsTemplate = "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"";
+        _coreRegistry.SingBoxCore.LaunchArgumentsTemplate = _coreRegistry.Core.LaunchArgumentsTemplate;
+        _monitor.ProbeResults.Enqueue(false);
+        _monitor.ProbeResults.Enqueue(true);
+        var selector = new AutoNodeSelector(
+            new TestProtocolCoreCompatibilityService(),
+            new ProtocolTestCoreSelectionEngine());
+        await using var coordinator = CreateCoordinator(selector: selector);
+        var attemptDetails = new List<string>();
+        coordinator.EventRecorded += e => attemptDetails.Add($"{e.EventType}:{e.ToNodeId}:{e.CoreId}:{e.Reason}");
+
+        var options = new AutoSelectionOptions { FavoriteNodeIds = new HashSet<string> { xrayNode.Id } };
+        var connected = await coordinator.ConnectAutoAsync(options);
+        Assert.True(connected, $"{coordinator.CurrentStatus.StatusDetails}; {string.Join(" | ", attemptDetails)}");
+
+        Assert.Equal(singBoxNode.Id, coordinator.CurrentStatus.ActiveNode?.Id);
+        Assert.Equal("sing-box", coordinator.CurrentStatus.ActiveCoreId);
+        Assert.Equal(2, _monitor.ProbeCalls);
+    }
+
+    private ConnectionCoordinator CreateCoordinator(IDesiredStateService? desired = null, IJobObjectFactory? jobs = null,
+        IAutoNodeSelector? selector = null) =>
+        new(_subRepo, _healthRepo, selector ?? _selector, _coreRegistry, _packageManager, _portAllocator,
             _baselineChecker, _modeController, _monitor, _eventRepo, _healthEngine, desiredStateService: desired,
             jobObjectFactory: jobs);
 
-    private async Task<ProxyNode> AddHealthyNodeAsync(string id, bool excluded = false, bool disabledSubscription = false)
+    private async Task<ProxyNode> AddHealthyNodeAsync(string id, bool excluded = false, bool disabledSubscription = false,
+        ProxyProtocol protocol = ProxyProtocol.Vless)
     {
         var node = new ProxyNode
         {
@@ -436,7 +535,7 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
             Remark = id,
             Address = "192.0.2.1",
             Port = 443,
-            Protocol = ProxyProtocol.Vless,
+            Protocol = protocol,
             UserId = Guid.NewGuid().ToString(),
             IsExcluded = excluded
         };
@@ -522,9 +621,11 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
         public void StopMonitoring() => IsMonitoring = false;
         public Queue<bool> ProbeResults { get; } = new();
         public int ProbeCalls { get; private set; }
+        public Func<CancellationToken, Task<bool>>? ProbeOverride { get; set; }
         public Task<bool> ProbeCurrentConnectionAsync(int localHttpPort, int timeoutSeconds, bool raiseEvents = true, CancellationToken ct = default)
         {
             ProbeCalls++;
+            if (ProbeOverride != null) return ProbeOverride(ct);
             return Task.FromResult(ProbeResults.Count == 0 || ProbeResults.Dequeue());
         }
 
@@ -535,15 +636,17 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
     private sealed class FakeCoreRegistry : ICoreRegistry
     {
         public ICoreAdapter? Adapter { get; set; }
+        public ICoreAdapter? SingBoxAdapter { get; set; }
         public CoreDefinition Core { get; } = new() { Id = "xray", DisplayName = "Test core", SupportedProtocols = [ProxyProtocol.Vless] };
+        public CoreDefinition SingBoxCore { get; } = new() { Id = "sing-box", DisplayName = "Test sing-box core", SupportedProtocols = [ProxyProtocol.Hysteria2] };
         public void RegisterDefinition(CoreDefinition definition) { }
         public void RegisterAdapter(ICoreAdapter adapter) { }
         public IReadOnlyList<CoreDefinition> GetAllDefinitions() => Array.Empty<CoreDefinition>();
-        public CoreDefinition? GetDefinition(string coreId) => Core;
+        public CoreDefinition? GetDefinition(string coreId) => coreId switch { "xray" => Core, "sing-box" => SingBoxCore, _ => null };
         public IReadOnlyList<ICoreAdapter> GetAllAdapters() => Array.Empty<ICoreAdapter>();
-        public IReadOnlyList<CoreDefinition> GetUniversalCores() => [Core];
+        public IReadOnlyList<CoreDefinition> GetUniversalCores() => [Core, SingBoxCore];
         public IReadOnlyList<CoreDefinition> GetDedicatedCores() => Array.Empty<CoreDefinition>();
-        public ICoreAdapter? GetAdapter(string coreId) => Adapter;
+        public ICoreAdapter? GetAdapter(string coreId) => coreId == "sing-box" ? SingBoxAdapter : Adapter;
     }
 
     private sealed class FakeCorePackageManager : ICorePackageManager
@@ -595,18 +698,24 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
 
     private sealed class TestConfigAdapter : ICoreAdapter
     {
+        public string CoreId { get; init; } = "xray";
+        public IReadOnlySet<ProxyProtocol>? SupportedProtocols { get; init; }
         public bool IsValid { get; init; }
         public Func<int, CancellationToken, string> Generate { get; init; } = (_, _) => "{}";
-        public string CoreId => "xray";
         public string DisplayName => "Test";
         public CoreCapabilities Capabilities => CoreCapabilities.SystemProxy;
         public CoreDefinition Definition => new() { Id = CoreId };
-        public bool Supports(ProxyProtocol protocol, TransportType transport, SecurityType security) => true;
+        public bool Supports(ProxyProtocol protocol, TransportType transport, SecurityType security) =>
+            SupportedProtocols == null || SupportedProtocols.Contains(protocol);
         public Task<string> GetVersionAsync(string binaryPath, CancellationToken ct = default) => Task.FromResult("test");
         public Task<(bool IsValid, string Output)> ValidateConfigAsync(string binaryPath, string configPath, CancellationToken ct = default) =>
             Task.FromResult((IsValid, "Simulated config rejection"));
-        public Task<string> GenerateClientConfigJsonAsync(ProxyNode node, int localSocksPort, int localHttpPort, CancellationToken ct = default) =>
-            Task.FromResult(Generate(localHttpPort, ct));
+        public Task<string> GenerateClientConfigJsonAsync(ProxyNode node, int localSocksPort, int localHttpPort, CancellationToken ct = default)
+        {
+            if (!Supports(node.Protocol, node.Transport, node.Security))
+                throw new InvalidOperationException($"{CoreId} does not support {node.Protocol}.");
+            return Task.FromResult(Generate(localHttpPort, ct));
+        }
         public Task<string> GenerateClientConfigJsonAsync(ProxyNode node, int localSocksPort, int localHttpPort, RoutingProfile? profile, CancellationToken ct = default) =>
             GenerateClientConfigJsonAsync(node, localSocksPort, localHttpPort, ct);
         public Task<string> GenerateBatchClientConfigJsonAsync(IReadOnlyList<(ProxyNode Node, int Port)> nodePorts, CancellationToken ct = default) =>
@@ -636,9 +745,11 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
         public event Action<NodeProbeResult>? NodeTested;
 #pragma warning restore CS0067
         public bool IsTesting => false;
+        public int RunTestCalls { get; private set; }
 
         public Task<HealthTestSession> RunTestAsync(IReadOnlyList<ProxyNode> nodes, HealthTestOptions options, CancellationToken ct = default)
         {
+            RunTestCalls++;
             return Task.FromResult(new HealthTestSession { TotalNodes = nodes.Count, CompletedNodes = nodes.Count });
         }
 
@@ -663,6 +774,24 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
                 {
                     Id = "xray",
                     DisplayName = "Xray Core",
+                    Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.Tun
+                }
+            };
+        }
+    }
+
+    private sealed class ProtocolTestCoreSelectionEngine : ICoreSelectionEngine
+    {
+        public CoreSelectionResult SelectCore(ProxyNode node, ConnectionMode mode, CorePreferences? preferences = null)
+        {
+            var coreId = node.Protocol == ProxyProtocol.Hysteria2 ? "sing-box" : "xray";
+            return new CoreSelectionResult
+            {
+                PreferredCore = new CoreDefinition
+                {
+                    Id = coreId,
+                    DisplayName = coreId,
+                    SupportedProtocols = [node.Protocol],
                     Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.Tun
                 }
             };

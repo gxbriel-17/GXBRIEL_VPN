@@ -91,7 +91,8 @@ public class CorePlatformTests
         };
 
         var compatible = _compatibilityService.GetCompatibleDefinitions(node);
-        compatible.Select(c => c.Id).Should().Contain(["xray", "sing-box", "mihomo"]);
+        compatible.Select(c => c.Id).Should().Contain(["xray", "sing-box"]);
+        compatible.Select(c => c.Id).Should().NotContain("mihomo");
         compatible.Select(c => c.Id).Should().NotContain("hysteria2");
     }
 
@@ -106,7 +107,7 @@ public class CorePlatformTests
         };
 
         var compatible = _compatibilityService.GetCompatibleDefinitions(node);
-        compatible.Select(c => c.Id).Should().Contain(["sing-box", "hysteria2", "mihomo"]);
+        compatible.Select(c => c.Id).Should().ContainSingle().Which.Should().Be("sing-box");
         compatible.Select(c => c.Id).Should().NotContain("xray");
     }
 
@@ -143,7 +144,7 @@ public class CorePlatformTests
     }
 
     [Fact]
-    public void ProtocolCompatibility_VmessQuic_Returns_Xray_Not_SingBox()
+    public void ProtocolCompatibility_VmessQuic_ReturnsSupportedCore_NotXray()
     {
         var node = new ProxyNode
         {
@@ -154,8 +155,9 @@ public class CorePlatformTests
 
         var compatible = _compatibilityService.GetCompatibleDefinitions(node);
 
-        compatible.Select(c => c.Id).Should().Contain("xray");
+        compatible.Select(c => c.Id).Should().NotContain("xray");
         compatible.Select(c => c.Id).Should().NotContain("sing-box");
+        compatible.Should().BeEmpty("no registered adapter can generate VMess over QUIC");
     }
 
     [Fact]
@@ -169,7 +171,7 @@ public class CorePlatformTests
         };
 
         var compatible = _compatibilityService.GetCompatibleDefinitions(node);
-        compatible.Select(c => c.Id).Should().ContainSingle().Which.Should().Be("juicity");
+        compatible.Should().BeEmpty("the catalog entry has no registered launch adapter");
     }
 
     // ── 3. CORE SELECTION ENGINE TESTS ────────────────────────────────────────
@@ -214,7 +216,7 @@ public class CorePlatformTests
     }
 
     [Fact]
-    public void CoreSelection_Custom_Protocol_Override_Is_Respected()
+    public void CoreSelection_Custom_Protocol_Override_Is_RespectedOnlyWhenAdapterExists()
     {
         var node = new ProxyNode
         {
@@ -234,8 +236,24 @@ public class CorePlatformTests
         var result = _selectionEngine.SelectCore(node, ConnectionMode.SystemProxy, preferences);
 
         result.IsSupported.Should().BeTrue();
-        result.PreferredCore!.Id.Should().Be("hysteria2");
-        result.FallbackCores.Select(c => c.Id).Should().Contain(["sing-box", "mihomo"]);
+        result.PreferredCore!.Id.Should().Be("sing-box");
+        result.FallbackCores.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void InsecureTlsNode_SelectsOnlySingBoxAdapter()
+    {
+        var node = new ProxyNode
+        {
+            Protocol = ProxyProtocol.Vmess,
+            Transport = TransportType.Ws,
+            Security = SecurityType.Tls,
+            Insecure = true
+        };
+
+        _compatibilityService.GetCompatibleDefinitions(node).Select(c => c.Id)
+            .Should().ContainSingle().Which.Should().Be("sing-box");
+        _selectionEngine.SelectCore(node, ConnectionMode.SystemProxy).PreferredCore!.Id.Should().Be("sing-box");
     }
 
     // ── 4. CORE ASSET RESOLVER TESTS ──────────────────────────────────────────

@@ -15,7 +15,10 @@ public sealed class ProtocolCoreCompatibilityService : IProtocolCoreCompatibilit
 
     public IReadOnlyList<CoreDefinition> GetCompatibleDefinitions(ProxyNode node)
     {
-        return GetCompatibleDefinitions(node.Protocol, node.Transport, node.Security);
+        return _registry.GetAllDefinitions()
+            .Where(d => d.Enabled && _registry.GetAdapter(d.Id) is { } adapter && adapter.Supports(node))
+            .OrderBy(d => d.PriorityOrder)
+            .ToList();
     }
 
     public IReadOnlyList<CoreDefinition> GetCompatibleDefinitions(ProxyProtocol protocol, TransportType transport, SecurityType security)
@@ -28,7 +31,9 @@ public sealed class ProtocolCoreCompatibilityService : IProtocolCoreCompatibilit
 
     public bool IsCompatible(string coreId, ProxyNode node)
     {
-        return IsCompatible(coreId, node.Protocol, node.Transport, node.Security);
+        var def = _registry.GetDefinition(coreId);
+        var adapter = _registry.GetAdapter(coreId);
+        return def is { Enabled: true } && adapter is not null && adapter.Supports(node);
     }
 
     public bool IsCompatible(string coreId, ProxyProtocol protocol, TransportType transport, SecurityType security)
@@ -43,6 +48,10 @@ public sealed class ProtocolCoreCompatibilityService : IProtocolCoreCompatibilit
     private bool SupportsDefinition(CoreDefinition definition, ProxyProtocol protocol, TransportType transport, SecurityType security)
     {
         var adapter = _registry.GetAdapter(definition.Id);
-        return adapter?.Supports(protocol, transport, security) ?? definition.Supports(protocol, transport, security);
+        // A catalog entry describes downloadable metadata, not an executable
+        // integration. Treating a definition as runnable without a registered
+        // adapter made selection choose cores that cannot generate or launch a
+        // config, which surfaced to users as a generic "core error".
+        return adapter != null && adapter.Supports(protocol, transport, security);
     }
 }

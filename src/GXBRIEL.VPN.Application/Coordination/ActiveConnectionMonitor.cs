@@ -31,7 +31,7 @@ public sealed class ActiveConnectionMonitor : IActiveConnectionMonitor
             Proxy = new WebProxy($"http://127.0.0.1:{port}"),
             UseProxy = true,
             AllowAutoRedirect = false,
-            ConnectTimeout = TimeSpan.FromSeconds(8)
+            ConnectTimeout = TimeSpan.FromSeconds(4)
         });
         _targets = targets ?? new[]
         {
@@ -70,7 +70,8 @@ public sealed class ActiveConnectionMonitor : IActiveConnectionMonitor
         var failure = ProbeFailureType.HttpTimeout;
         var error = "HTTP verification through active proxy timed out.";
         // Fallback targets share one deadline; one blocked endpoint cannot double connection time.
-        var perTargetTimeout = TimeSpan.FromSeconds(Math.Max(0.1, timeoutSeconds / (double)_targets.Count));
+        var totalTimeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 10));
+        var perTargetTimeout = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(250).Ticks, totalTimeout.Ticks / _targets.Count));
         foreach (var target in _targets)
         {
             ct.ThrowIfCancellationRequested();

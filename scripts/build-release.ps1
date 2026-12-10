@@ -128,6 +128,7 @@ $appProj = Join-Path $repoRoot "src\GXBRIEL.VPN.App\GXBRIEL.VPN.App.csproj"
 Invoke-Checked -Description "Publishing GXBRIEL.VPN.App" -Command {
     dotnet publish $appProj -c Release -r $Architecture --self-contained true `
         -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:Version=$Version `
         -o $stageDir
 }
 Assert-SelfContainedStage -Path $stageDir
@@ -320,12 +321,27 @@ if (-not $SkipInstaller) {
     Invoke-Checked -Description "Publishing GXBRIEL.VPN.Setup" -Command {
         dotnet publish $setupProj -c Release -r $Architecture --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=$Version `
             -o $setupTempDir
     }
 
     Copy-Item (Join-Path $setupTempDir "GXBRIEL_VPN-Setup.exe") $artifactSetup -Force
     Remove-Item $setupTempDir -Recurse -Force
-    if (Test-Path $payloadZip) { Remove-Item $payloadZip -Force }
+    if (Test-Path $payloadZip) {
+        $payloadRemoved = $false
+        for ($attempt = 0; $attempt -lt 10 -and -not $payloadRemoved; $attempt++) {
+            try {
+                [System.IO.File]::Delete($payloadZip)
+                $payloadRemoved = -not (Test-Path $payloadZip)
+            }
+            catch { }
+
+            if (-not $payloadRemoved) { Start-Sleep -Milliseconds 500 }
+        }
+        if (-not $payloadRemoved) {
+            Write-Warning "Installer was built, but temporary payload.zip is still locked and will be removed at the next package run."
+        }
+    }
 
     $setupHash = (Get-FileHash -Path $artifactSetup -Algorithm SHA256).Hash.ToLowerInvariant()
     $manifest.Artifacts["Installer"] = @{

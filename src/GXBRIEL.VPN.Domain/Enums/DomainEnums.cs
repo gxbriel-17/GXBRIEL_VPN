@@ -237,7 +237,8 @@ public enum CoreCapabilities : ulong
     Observatory = 1UL << 16,
     ClashApi = 1UL << 17,
     Multiprotocol = 1UL << 18,
-    RuleSetSrs = 1UL << 19
+    RuleSetSrs = 1UL << 19,
+    InsecureTls = 1UL << 20
 }
 
 public enum ConnectionState

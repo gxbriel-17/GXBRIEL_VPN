@@ -31,7 +31,8 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
                            CoreCapabilities.NativeUrlTest | CoreCapabilities.GeoIpRouting | CoreCapabilities.GeoSiteRouting |
                            CoreCapabilities.RuleSetSrs | CoreCapabilities.UdpFullCone | CoreCapabilities.IPv6 |
                            CoreCapabilities.VlessReality | CoreCapabilities.Hysteria2 | CoreCapabilities.Tuic |
-                           CoreCapabilities.Wireguard | CoreCapabilities.ClashApi | CoreCapabilities.Multiprotocol,
+                           CoreCapabilities.Wireguard | CoreCapabilities.ClashApi | CoreCapabilities.Multiprotocol |
+                           CoreCapabilities.InsecureTls,
             SupportedProtocols = [ProxyProtocol.Vless, ProxyProtocol.Vmess, ProxyProtocol.Trojan, ProxyProtocol.Shadowsocks, ProxyProtocol.Hysteria2, ProxyProtocol.Tuic, ProxyProtocol.Wireguard, ProxyProtocol.Socks, ProxyProtocol.Http, ProxyProtocol.Naive],
             SupportedTransports = [TransportType.Tcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Quic, TransportType.Xhttp, TransportType.Kcp],
             SupportedSecurities = [SecurityType.None, SecurityType.Tls, SecurityType.Reality],
@@ -58,6 +59,9 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
             _ => false
         };
     }
+
+    public bool Supports(ProxyNode node) =>
+        Supports(node.Protocol, node.Transport, node.Security);
 
     public async Task<string> GetVersionAsync(string binaryPath, CancellationToken ct = default)
     {

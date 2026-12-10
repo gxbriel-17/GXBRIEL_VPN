@@ -11,6 +11,9 @@ public interface ICoreAdapter
     CoreDefinition Definition { get; }
 
     bool Supports(ProxyProtocol protocol, TransportType transport, SecurityType security);
+    bool Supports(ProxyNode node) =>
+        Supports(node.Protocol, node.Transport, node.Security) &&
+        (!node.Insecure || Capabilities.HasFlag(CoreCapabilities.InsecureTls));
     Task<string> GetVersionAsync(string binaryPath, CancellationToken ct = default);
     Task<(bool IsValid, string Output)> ValidateConfigAsync(string binaryPath, string configPath, CancellationToken ct = default);
     Task<string> GenerateClientConfigJsonAsync(ProxyNode node, int localSocksPort, int localHttpPort, CancellationToken ct = default);

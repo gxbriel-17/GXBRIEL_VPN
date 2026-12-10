@@ -240,12 +240,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     public async Task<bool> ConnectAutoAsync(AutoSelectionOptions? autoOptions = null, CancellationToken ct = default)
     {
         CancelPendingResume();
-        try { return await ConnectAutoCoreAsync(autoOptions, ct); }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            OnConnectionCancelled();
-            throw;
-        }
+        return await RunConnectionAttemptAsync("AUTO", token => ConnectAutoCoreAsync(autoOptions, token), ct);
     }
 
     private async Task<bool> ConnectAutoCoreAsync(AutoSelectionOptions? autoOptions, CancellationToken ct)
@@ -284,8 +279,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         if (lastKnownNode != null)
         {
             TransitionState(ConnectionState.SelectingCandidate, $"AUTO: пробую последний рабочий сервер {lastKnownNode.DisplayName}.");
-            var coreId = selection.RankedCandidates.First(c => c.NodeId == lastKnownNode.Id).SelectedCoreId;
-            if (await TryConnectCandidatesSequenceAsync([lastKnownNode], coreId, isFailover: false, verifyCandidate: true, ct))
+            var coreIdsByNode = GetPreferredCoreIds(selection);
+            var coreId = coreIdsByNode[lastKnownNode.Id];
+            if (await TryConnectCandidatesSequenceAsync([lastKnownNode], coreId, isFailover: false, verifyCandidate: true, ct,
+                    preferredCoreIdsByNode: coreIdsByNode))
                 return true;
 
             ct.ThrowIfCancellationRequested();
@@ -295,15 +292,41 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             TransitionState(ConnectionState.SelectingCandidate, "AUTO: предыдущий сервер не запустился, выбираю следующий...");
         }
 
-        // If no tested eligible node, perform fast first-run verification
-        if (!selection.IsSuccess || !selection.RankedCandidates.Any(c => c.Eligibility == CandidateEligibility.Eligible))
+        // Stale cached health is not proof that an AUTO candidate still works.
+        // Verify a bounded set through the real tunnel, without starting a bulk health scan.
+        var selectedHealth = selection.SelectedNode != null && allHealth.TryGetValue(selection.SelectedNode.Id, out var cachedSelectedHealth)
+            ? cachedSelectedHealth
+            : null;
+        var hasFreshVerifiedSelection = selection.IsSuccess && selection.SelectedNode != null &&
+            selection.RankedCandidates.Any(c => c.Eligibility == CandidateEligibility.Eligible) &&
+            (_autoOptions.Policy?.Preset == AutomationPreset.Manual ||
+             selectedHealth?.Status == NodeHealthStatus.Healthy && selectedHealth.LastSuccessAt.HasValue &&
+             DateTime.UtcNow - selectedHealth.LastSuccessAt.Value <= TimeSpan.FromHours(6));
+        if (!hasFreshVerifiedSelection)
         {
-            TransitionState(ConnectionState.SelectingCandidate, "AUTO: нет свежего проверенного кандидата, запускаю быструю проверку серверов...");
+            TransitionState(ConnectionState.SelectingCandidate, "AUTO: нет свежего проверенного кандидата, проверяю подходящие серверы через туннель...");
             var allowedIds = selection.RankedCandidates
                 .Where(c => c.Eligibility is CandidateEligibility.Eligible or CandidateEligibility.EligibleUnknownFallback)
-                .Select(c => c.NodeId).ToHashSet(StringComparer.Ordinal);
-            selection = await _nodeSelector.SelectAndVerifyCandidateAsync(allNodes.Where(n => allowedIds.Contains(n.Id)).ToList(),
-                allHealth, allSubs, _autoOptions, _healthEngine, _modeController.Mode, ct);
+                .Select(c => c.NodeId)
+                .ToHashSet(StringComparer.Ordinal);
+            var candidatesToVerify = selection.RankedCandidates
+                .Where(c => allowedIds.Contains(c.NodeId))
+                .Select(c => allNodes.First(n => n.Id == c.NodeId))
+                .Take(Math.Clamp(_autoOptions.FastCandidateBatchSize, 1, 3))
+                .ToList();
+
+            if (candidatesToVerify.Count > 0)
+            {
+                var coreIdsByNode = GetPreferredCoreIds(selection);
+                var coreId = coreIdsByNode[candidatesToVerify[0].Id];
+                if (await TryConnectCandidatesSequenceAsync(candidatesToVerify, coreId, isFailover: false, verifyCandidate: true, ct,
+                        preferredCoreIdsByNode: coreIdsByNode))
+                    return true;
+
+                ct.ThrowIfCancellationRequested();
+                allHealth = await _healthRepo.GetAllNodeHealthAsync(ct);
+                selection = _nodeSelector.SelectBestNode(allNodes, allHealth, allSubs, _autoOptions, _modeController.Mode, _nodeCooldowns);
+            }
         }
 
         if (!selection.IsSuccess || selection.SelectedNode == null)
@@ -316,17 +339,38 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         candidateList.AddRange(selection.AlternativeCandidates);
         TransitionState(ConnectionState.SelectingCandidate, $"AUTO: выбран {selection.SelectedNode.DisplayName}. {selection.Reason}");
 
-        return await TryConnectCandidatesSequenceAsync(candidateList, selection.SelectedCoreId, isFailover: false, verifyCandidate: true, ct);
+        return await TryConnectCandidatesSequenceAsync(candidateList, selection.SelectedCoreId, isFailover: false, verifyCandidate: true, ct,
+            preferredCoreIdsByNode: GetPreferredCoreIds(selection));
     }
 
     public async Task<bool> ConnectNodeAsync(string nodeId, CancellationToken ct = default)
     {
         CancelPendingResume();
-        try { return await ConnectNodeCoreAsync(nodeId, ct); }
+        return await RunConnectionAttemptAsync("Выбранный сервер", token => ConnectNodeCoreAsync(nodeId, token), ct);
+    }
+
+    private async Task<bool> RunConnectionAttemptAsync(string label, Func<CancellationToken, Task<bool>> attempt, CancellationToken ct)
+    {
+        var timeoutSeconds = Math.Clamp(_failoverOptions.OverallConnectionTimeoutSeconds, 1, 120);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            return await attempt(deadline.Token);
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             OnConnectionCancelled();
             throw;
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            var message = $"{label}: превышено время подключения ({timeoutSeconds} с). Проверьте сеть или выберите другой сервер.";
+            _logger?.LogWarning("{Message}; elapsed {ElapsedMs} ms", message, timer.ElapsedMilliseconds);
+            TransitionState(ConnectionState.Error, message);
+            await RecordEventAsync(ActiveConnectionEventType.CandidateRejected, message, durationMs: (int)timer.ElapsedMilliseconds);
+            return false;
         }
     }
 
@@ -521,7 +565,8 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         var candidates = new List<ProxyNode> { selection.SelectedNode };
         candidates.AddRange(selection.AlternativeCandidates);
 
-        var success = await TryConnectCandidatesSequenceAsync(candidates, selection.SelectedCoreId, isFailover: true, verifyCandidate: true, ct);
+        var success = await TryConnectCandidatesSequenceAsync(candidates, selection.SelectedCoreId, isFailover: true, verifyCandidate: true, ct,
+            preferredCoreIdsByNode: GetPreferredCoreIds(selection));
         if (success)
         {
             await RecordEventAsync(ActiveConnectionEventType.FailoverSucceeded, $"Successfully failed over to {CurrentStatus.ActiveNode?.DisplayName}.");
@@ -582,9 +627,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         string? preferredCoreId,
         bool isFailover,
         bool verifyCandidate,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string?>? preferredCoreIdsByNode = null)
     {
-        var attemptLimit = Math.Min(candidates.Count, _failoverOptions.MaxCandidatesPerAttempt);
+        var attemptLimit = Math.Min(candidates.Count, Math.Clamp(_failoverOptions.MaxCandidatesPerAttempt, 1, 3));
         var swTotal = Stopwatch.StartNew();
         var lastFailure = string.Empty;
         var lastFailureNode = string.Empty;
@@ -600,8 +646,52 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
             TransitionState(ConnectionState.Connecting, $"Подготовка {candidate.DisplayName} ({i + 1}/{attemptLimit})...");
 
-            var (ok, newProc, newJob, newDir, httpPort, socksPort, coreId, error) =
-                await PrepareAndVerifyCandidateCoreAsync(candidate, preferredCoreId, verifyCandidate, ct);
+            var candidateCoreId = preferredCoreIdsByNode != null && preferredCoreIdsByNode.TryGetValue(candidate.Id, out var selectedCoreId)
+                ? selectedCoreId
+                : preferredCoreId;
+            var availableDefinitions = _coreRegistry.GetAllDefinitions()
+                .Concat(_coreRegistry.GetUniversalCores())
+                .Concat(_coreRegistry.GetDedicatedCores())
+                .GroupBy(definition => definition.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .ToList();
+            if (!string.IsNullOrWhiteSpace(candidateCoreId) && _coreRegistry.GetDefinition(candidateCoreId) is { } preferredDefinition &&
+                availableDefinitions.All(definition => !string.Equals(definition.Id, preferredDefinition.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                availableDefinitions.Add(preferredDefinition);
+            }
+
+            var coreCandidates = availableDefinitions
+                .Where(definition => definition.Enabled)
+                .Select(definition => (Definition: definition, Adapter: _coreRegistry.GetAdapter(definition.Id)))
+                .Where(candidateCore => candidateCore.Adapter != null &&
+                    candidateCore.Adapter.Supports(candidate.Protocol, candidate.Transport, candidate.Security) &&
+                    (_modeController.Mode != ConnectionMode.Tun || candidateCore.Adapter.Capabilities.HasFlag(CoreCapabilities.Tun)) &&
+                    !string.IsNullOrWhiteSpace(_packageManager.GetCoreExecutablePath(candidateCore.Definition.Id)) &&
+                    File.Exists(_packageManager.GetCoreExecutablePath(candidateCore.Definition.Id)))
+                .OrderByDescending(candidateCore => string.Equals(candidateCore.Definition.Id, candidateCoreId, StringComparison.OrdinalIgnoreCase))
+                .ThenBy(candidateCore => candidateCore.Definition.PriorityOrder)
+                .ToList();
+
+            Process? newProc = null;
+            IJobObject? newJob = null;
+            string? newDir = null;
+            int httpPort = 0;
+            int socksPort = 0;
+            string? coreId = null;
+            var error = "No installed core adapter supports this node and connection mode.";
+            var ok = false;
+            foreach (var coreCandidate in coreCandidates)
+            {
+                ct.ThrowIfCancellationRequested();
+                var prepared = await PrepareAndVerifyCandidateCoreAsync(candidate, coreCandidate.Definition.Id, verifyCandidate, ct);
+                (ok, newProc, newJob, newDir, httpPort, socksPort, coreId, error) = prepared;
+                if (ok)
+                    break;
+
+                _logger?.LogWarning("Core {CoreId} failed connection preparation for node {NodeId}; trying the next compatible installed core.",
+                    coreCandidate.Definition.Id, candidate.Id);
+            }
 
             if (ok && newProc != null && isFailover && !string.IsNullOrWhiteSpace(_autoOptions.RequiredCountryCode) &&
                 !NodeCountry.Matches(candidate, _autoOptions.RequiredCountryCode))
@@ -743,9 +833,27 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     private async Task<(bool Success, Process? Proc, IJobObject? Job, string? TempDir, int HttpPort, int SocksPort, string? CoreId, string? Error)>
         PrepareAndVerifyCandidateCoreAsync(ProxyNode node, string? preferredCoreId, bool verifyCandidate, CancellationToken ct)
     {
+        if (_modeController is ITunModeController tunController)
+        {
+            if (!await tunController.HasAdministratorPrivilegesAsync(ct))
+                return (false, null, null, null, 0, 0, null,
+                    "TUN requires an elevated Windows administrator session. Restart GXBRIEL_VPN and approve the Windows prompt.");
+
+            if (!await tunController.IsWintunInstalledAsync(ct))
+                return (false, null, null, null, 0, 0, null,
+                    "TUN cannot start because wintun.dll is missing from the installed client.");
+        }
+
         var coreDef = !string.IsNullOrEmpty(preferredCoreId)
             ? _coreRegistry.GetDefinition(preferredCoreId)
-            : _coreRegistry.GetUniversalCores().FirstOrDefault(c => c.Supports(node.Protocol, node.Transport, node.Security));
+            : null;
+        if (coreDef == null || _coreRegistry.GetAdapter(coreDef.Id) is not { } preferredAdapter || !preferredAdapter.Supports(node) ||
+            _modeController.Mode == ConnectionMode.Tun && !coreDef.Supports(CoreCapabilities.Tun))
+        {
+            coreDef = _coreRegistry.GetUniversalCores().FirstOrDefault(c =>
+                _coreRegistry.GetAdapter(c.Id) is { } adapter && adapter.Supports(node) &&
+                (_modeController.Mode != ConnectionMode.Tun || adapter.Capabilities.HasFlag(CoreCapabilities.Tun)));
+        }
 
         if (coreDef == null)
         {
@@ -805,7 +913,18 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             if (verifyCandidate)
             {
                 TransitionState(ConnectionState.Connecting, $"Проверка конфига {coreDef.Id}...");
-                var (isValid, validateOutput) = await adapter.ValidateConfigAsync(binaryPath, configPath, ct);
+                using var validationCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                validationCts.CancelAfter(TimeSpan.FromSeconds(8));
+                (bool isValid, string validateOutput) validation;
+                try
+                {
+                    validation = await adapter.ValidateConfigAsync(binaryPath, configPath, validationCts.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return (false, null, jobObject, tempDir, httpPort, socksPort, coreDef.Id, "Core config validation timed out after 8s.");
+                }
+                var (isValid, validateOutput) = validation;
                 if (!isValid)
                 {
                     return (false, null, jobObject, tempDir, httpPort, socksPort, coreDef.Id, $"Config validation failed: {validateOutput}");
@@ -855,6 +974,9 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             proc = new Process { StartInfo = startInfo };
             TransitionState(ConnectionState.Connecting, $"Запуск {coreDef.Id} для {node.DisplayName}...");
             proc.Start();
+            // Drain redirected streams immediately; a full OS pipe can otherwise stall the core before it opens its ports.
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
 
             if (OperatingSystem.IsWindows() && jobObject != null)
             {
@@ -863,12 +985,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
             // Wait for inbound readiness
             TransitionState(ConnectionState.Connecting, $"Ожидание локального порта {httpPort}/{socksPort}...");
-            var portReady = await WaitForPortAsync("127.0.0.1", httpPort, TimeSpan.FromSeconds(7), ct);
+            var portReady = await WaitForPortAsync("127.0.0.1", httpPort, proc, TimeSpan.FromSeconds(7), ct);
             if (!portReady || proc.HasExited)
             {
                 var err = proc.HasExited
-                    ? string.Join(Environment.NewLine, await proc.StandardOutput.ReadToEndAsync(ct), await proc.StandardError.ReadToEndAsync(ct)).Trim()
-                    : $"Port not ready after 7s (http={httpPort}, socks={socksPort})";
+                    ? string.Join(Environment.NewLine, await Task.WhenAll(stdoutTask, stderrTask)).Trim()
+                    : $"HTTP port not ready after 7s (http={httpPort}, socks={socksPort})";
                 if (string.IsNullOrWhiteSpace(err))
                 {
                     err = $"Core exited before inbound became ready (http={httpPort}, socks={socksPort}).";
@@ -878,8 +1000,8 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
             if (verifyCandidate)
             {
-                // Brief warm-up for remote handshake to stabilize
-                await Task.Delay(600, ct);
+                // Brief warm-up after inbound port is already listening
+                await Task.Delay(150, ct);
 
                 // Real HTTPS Verification through candidate proxy (do not raise monitor events for candidates)
                 TransitionState(ConnectionState.Connecting, $"Проверка туннеля через {node.DisplayName}...");
@@ -902,6 +1024,9 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             return (false, proc, jobObject, tempDir, httpPort, socksPort, coreDef.Id, ex.Message);
         }
     }
+
+    private static IReadOnlyDictionary<string, string?> GetPreferredCoreIds(AutoSelectionResult selection) =>
+        selection.RankedCandidates.ToDictionary(candidate => candidate.NodeId, candidate => candidate.SelectedCoreId, StringComparer.Ordinal);
 
     private void HookProcessExit(Process proc, string nodeId)
     {
@@ -1143,11 +1268,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             if (proc != null && !proc.HasExited)
             {
                 proc.Kill(entireProcessTree: true);
-                if (!proc.WaitForExit(3000) && !proc.HasExited)
-                {
-                    proc.Kill(entireProcessTree: true);
-                    proc.WaitForExit(2000);
-                }
+                proc.WaitForExit(1500);
             }
         }
         catch (Exception ex)
@@ -1286,12 +1407,14 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         }
     }
 
-    private static async Task<bool> WaitForPortAsync(string host, int port, TimeSpan timeout, CancellationToken ct)
+    private static async Task<bool> WaitForPortAsync(string host, int port, Process coreProcess, TimeSpan timeout, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        while (sw.Elapsed < timeout)
+        var boundedTimeout = TimeSpan.FromSeconds(Math.Clamp(timeout.TotalSeconds, 1, 10));
+        while (sw.Elapsed < boundedTimeout)
         {
             ct.ThrowIfCancellationRequested();
+            if (coreProcess.HasExited) return false;
             try
             {
                 using var tcp = new System.Net.Sockets.TcpClient();
@@ -1302,7 +1425,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             }
             catch
             {
-                await Task.Delay(50, ct);
+                await Task.Delay(25, ct);
             }
         }
         return false;

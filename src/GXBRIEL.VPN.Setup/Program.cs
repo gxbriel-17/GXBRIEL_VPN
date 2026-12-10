@@ -21,7 +21,8 @@ public class Program : System.Windows.Application
     private static bool _noLaunch = false;
     private static bool _noDesktopShortcut = false;
     private static string? _customTarget = null;
-    private static string _version = "0.15.5";
+    private static string _version = typeof(Program).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.15.5";
 
     [STAThread]
     public static int Main(string[] args)

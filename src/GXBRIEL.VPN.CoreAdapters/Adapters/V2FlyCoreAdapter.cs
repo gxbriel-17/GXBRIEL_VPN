@@ -24,6 +24,8 @@ public sealed class V2FlyCoreAdapter : ICoreAdapter
     public bool Supports(ProxyProtocol protocol, TransportType transport, SecurityType security) =>
         Definition.Supports(protocol, transport, security);
 
+    public bool Supports(ProxyNode node) => Supports(node.Protocol, node.Transport, node.Security);
+
     public Task<string> GetVersionAsync(string binaryPath, CancellationToken ct = default) => _shared.GetVersionAsync(binaryPath, ct);
     public Task<(bool IsValid, string Output)> ValidateConfigAsync(string binaryPath, string configPath, CancellationToken ct = default) =>
         _shared.ValidateConfigAsync(binaryPath, configPath, ct);

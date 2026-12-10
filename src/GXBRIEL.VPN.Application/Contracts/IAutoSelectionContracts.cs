@@ -7,7 +7,7 @@ public sealed class AutoSelectionOptions
 {
     public string? RequiredCountryCode { get; set; }
     public int MinimumCandidateConfidence { get; set; } = 25;
-    public int FastCandidateBatchSize { get; set; } = 6;
+    public int FastCandidateBatchSize { get; set; } = 3;
     public bool AllowUnknownFallback { get; set; } = true;
     public double ScoreWeight { get; set; } = 0.70;
     public double ConfidenceWeight { get; set; } = 0.30;

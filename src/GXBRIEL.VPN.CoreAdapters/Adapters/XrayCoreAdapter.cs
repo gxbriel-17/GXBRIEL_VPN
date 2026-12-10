@@ -32,7 +32,7 @@ public sealed class XrayCoreAdapter : ICoreAdapter
                            CoreCapabilities.IPv6 | CoreCapabilities.VlessReality | CoreCapabilities.Observatory |
                            CoreCapabilities.Multiprotocol,
             SupportedProtocols = [ProxyProtocol.Vless, ProxyProtocol.Vmess, ProxyProtocol.Trojan, ProxyProtocol.Shadowsocks, ProxyProtocol.Socks, ProxyProtocol.Http, ProxyProtocol.Wireguard],
-            SupportedTransports = [TransportType.Tcp, TransportType.Kcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Xhttp, TransportType.Quic],
+            SupportedTransports = [TransportType.Tcp, TransportType.Kcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Xhttp],
             SupportedSecurities = [SecurityType.None, SecurityType.Tls, SecurityType.Reality],
             ConfigFormat = ConfigFormat.Json,
             VersionCommand = "version",
@@ -44,8 +44,17 @@ public sealed class XrayCoreAdapter : ICoreAdapter
 
     public bool Supports(ProxyProtocol protocol, TransportType transport, SecurityType security)
     {
+        // Xray 26.11 removed its legacy QUIC stream transport. VLESS without TLS is
+        // also rejected for public endpoints; sing-box remains the compatible adapter.
+        if (transport == TransportType.Quic || protocol == ProxyProtocol.Vless && security == SecurityType.None)
+            return false;
+
         return _definition.Supports(protocol, transport, security);
     }
+
+    public bool Supports(ProxyNode node) =>
+        Supports(node.Protocol, node.Transport, node.Security) &&
+        (!node.Insecure || string.Equals(_definition.Id, "v2fly", StringComparison.OrdinalIgnoreCase));
 
     public async Task<string> GetVersionAsync(string binaryPath, CancellationToken ct = default)
     {
@@ -134,6 +143,9 @@ public sealed class XrayCoreAdapter : ICoreAdapter
 
     public Task<string> GenerateClientConfigJsonAsync(ProxyNode node, int localSocksPort, int localHttpPort, RoutingProfile? profile, CancellationToken ct = default)
     {
+        if (!Supports(node))
+            throw new NotSupportedException($"Xray does not support {node.Protocol}/{node.Transport}/{node.Security} with the installed Xray configuration format.");
+
         JsonObject routingNode;
         if (profile != null)
         {
@@ -206,7 +218,7 @@ public sealed class XrayCoreAdapter : ICoreAdapter
 
         var outbounds = new JsonArray
         {
-            BuildProxyOutbound(node),
+            BuildProxyOutbound(node, allowLegacyInsecure: string.Equals(_definition.Id, "v2fly", StringComparison.OrdinalIgnoreCase)),
             new JsonObject
             {
                 ["tag"] = "direct",
@@ -402,7 +414,7 @@ public sealed class XrayCoreAdapter : ICoreAdapter
                 ["tag"] = inTag
             });
 
-            var proxyOutbound = BuildProxyOutbound(node, outTag);
+            var proxyOutbound = BuildProxyOutbound(node, outTag, string.Equals(_definition.Id, "v2fly", StringComparison.OrdinalIgnoreCase));
             outbounds.Add(proxyOutbound);
 
             rules.Add(new JsonObject
@@ -445,7 +457,7 @@ public sealed class XrayCoreAdapter : ICoreAdapter
         return GenerateClientConfigJsonAsync(node, 10808, 10809, profile, ct);
     }
 
-    private static JsonObject BuildProxyOutbound(ProxyNode node, string tag = "proxy")
+    private static JsonObject BuildProxyOutbound(ProxyNode node, string tag = "proxy", bool allowLegacyInsecure = false)
     {
         var outbound = new JsonObject
         {
@@ -588,9 +600,12 @@ public sealed class XrayCoreAdapter : ICoreAdapter
             var tlsObj = new JsonObject
             {
                 ["serverName"] = effectiveServerName,
-                ["allowInsecure"] = node.Insecure,
                 ["fingerprint"] = string.IsNullOrWhiteSpace(node.FingerprintTls) ? "chrome" : node.FingerprintTls
             };
+            if (allowLegacyInsecure)
+                tlsObj["allowInsecure"] = node.Insecure;
+            else if (node.Insecure)
+                throw new NotSupportedException("Xray cannot disable TLS certificate verification with its current configuration format. Use sing-box for this node.");
             if (!string.IsNullOrWhiteSpace(node.Alpn))
             {
                 tlsObj["alpn"] = new JsonArray(node.Alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(s => (JsonNode)JsonValue.Create(s)!).ToArray());

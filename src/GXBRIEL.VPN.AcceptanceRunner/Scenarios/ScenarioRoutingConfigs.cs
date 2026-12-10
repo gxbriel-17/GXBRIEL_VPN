@@ -13,7 +13,8 @@ public static class ScenarioRoutingConfigs
         var profiles = new[] { RoutingProfileFactory.CreateSmartRussiaProfile(store),
             RoutingProfileFactory.CreateFullVpnProfile(store), RoutingProfileFactory.CreateSelectedAppsProfile(store) };
         var node = new ProxyNode { Protocol = ProxyProtocol.Vless, Address = "192.0.2.1", Port = 443,
-            UserId = "b7449c23-7740-4286-905e-518f8e4e6f43", Transport = TransportType.Tcp };
+            UserId = "b7449c23-7740-4286-905e-518f8e4e6f43", Transport = TransportType.Tcp,
+            Security = SecurityType.Tls, Sni = "example.com" };
         try
         {
             foreach (var profile in profiles)

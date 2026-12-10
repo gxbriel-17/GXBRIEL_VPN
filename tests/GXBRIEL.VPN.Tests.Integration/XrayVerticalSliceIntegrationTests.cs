@@ -9,6 +9,108 @@ namespace GXBRIEL.VPN.Tests.Integration;
 
 public class XrayVerticalSliceIntegrationTests
 {
+    [SkippableFact]
+    public async Task ProbeNodeFallsBackToNextInstalledCompatibleCoreWhenFirstCoreExits()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+
+        var cores = new[]
+        {
+            new GXBRIEL.VPN.Domain.Models.CoreDefinition
+            {
+                Id = "first-core", LaunchArgumentsTemplate = "/c exit 1",
+                SupportedProtocols = [GXBRIEL.VPN.Domain.Enums.ProxyProtocol.Vless]
+            },
+            new GXBRIEL.VPN.Domain.Models.CoreDefinition
+            {
+                Id = "second-core", LaunchArgumentsTemplate = "/c exit 1",
+                SupportedProtocols = [GXBRIEL.VPN.Domain.Enums.ProxyProtocol.Vless]
+            }
+        };
+        var registry = System.Reflection.DispatchProxy.Create< GXBRIEL.VPN.Application.Contracts.ICoreRegistry, CoreFallbackRegistryProxy>();
+        var registryState = (CoreFallbackRegistryProxy)(object)registry;
+        registryState.Cores = cores;
+        registryState.Adapters = cores.ToDictionary(core => core.Id, core => CreateFallbackAdapter(core.Id));
+
+        var compatibility = System.Reflection.DispatchProxy.Create<GXBRIEL.VPN.Application.Contracts.IProtocolCoreCompatibilityService, CoreFallbackCompatibilityProxy>();
+        ((CoreFallbackCompatibilityProxy)(object)compatibility).Cores = cores;
+
+        var packageManager = System.Reflection.DispatchProxy.Create<GXBRIEL.VPN.Application.Contracts.ICorePackageManager, CoreFallbackPackageProxy>();
+        ((CoreFallbackPackageProxy)(object)packageManager).ExecutablePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+
+        var executor = new GXBRIEL.VPN.Infrastructure.Health.NodeProbeExecutor(
+            registry, compatibility, packageManager,
+            new GXBRIEL.VPN.Infrastructure.Health.SafePortAllocator(), null!);
+
+        var result = await executor.ProbeNodeAsync(
+            new GXBRIEL.VPN.Domain.Models.ProxyNode
+            {
+                Id = "fallback-node", Address = "127.0.0.1", Port = 1,
+                Protocol = GXBRIEL.VPN.Domain.Enums.ProxyProtocol.Vless
+            },
+            new GXBRIEL.VPN.Application.Contracts.HealthTestOptions { TimeoutSeconds = 1 });
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("second-core", result.CoreId);
+        Assert.Equal(GXBRIEL.VPN.Domain.Enums.ProbeFailureType.LocalInboundFailure, result.FailureType);
+    }
+
+    private static GXBRIEL.VPN.Application.Contracts.ICoreAdapter CreateFallbackAdapter(string id)
+    {
+        var adapter = System.Reflection.DispatchProxy.Create<GXBRIEL.VPN.Application.Contracts.ICoreAdapter, CoreFallbackAdapterProxy>();
+        ((CoreFallbackAdapterProxy)(object)adapter).AdapterId = id;
+        return adapter;
+    }
+
+    public class CoreFallbackRegistryProxy : System.Reflection.DispatchProxy
+    {
+        public IReadOnlyList<GXBRIEL.VPN.Domain.Models.CoreDefinition> Cores { get; set; } = [];
+        public IReadOnlyDictionary<string, GXBRIEL.VPN.Application.Contracts.ICoreAdapter> Adapters { get; set; } = new Dictionary<string, GXBRIEL.VPN.Application.Contracts.ICoreAdapter>();
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) => method!.Name switch
+        {
+            "GetAdapter" => Adapters.GetValueOrDefault((string)args![0]!),
+            "GetDefinition" => Cores.FirstOrDefault(core => core.Id == (string)args![0]!),
+            "GetAllDefinitions" => Cores,
+            _ => throw new InvalidOperationException(method.Name)
+        };
+    }
+
+    public class CoreFallbackCompatibilityProxy : System.Reflection.DispatchProxy
+    {
+        public IReadOnlyList<GXBRIEL.VPN.Domain.Models.CoreDefinition> Cores { get; set; } = [];
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) => method!.Name switch
+        {
+            "GetCompatibleDefinitions" => Cores,
+            _ => throw new InvalidOperationException(method.Name)
+        };
+    }
+
+    public class CoreFallbackPackageProxy : System.Reflection.DispatchProxy
+    {
+        public string ExecutablePath { get; set; } = string.Empty;
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) => method!.Name switch
+        {
+            "GetCoreExecutablePath" => ExecutablePath,
+            _ => throw new InvalidOperationException(method.Name)
+        };
+    }
+
+    public class CoreFallbackAdapterProxy : System.Reflection.DispatchProxy
+    {
+        public string AdapterId { get; set; } = string.Empty;
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) => method!.Name switch
+        {
+            "get_CoreId" => AdapterId,
+            "Supports" => true,
+            "GenerateClientConfigJsonAsync" => Task.FromResult("{}"),
+            "get_Definition" => new GXBRIEL.VPN.Domain.Models.CoreDefinition { Id = AdapterId },
+            "get_DisplayName" => AdapterId,
+            "get_Capabilities" => GXBRIEL.VPN.Domain.Enums.CoreCapabilities.None,
+            _ => throw new InvalidOperationException(method.Name)
+        };
+    }
+
     [Fact]
     public async Task BatchRealPingHonorsRequestedConcurrency()
     {

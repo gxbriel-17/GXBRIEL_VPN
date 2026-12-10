@@ -62,7 +62,7 @@ public class XrayConfigGenerationTests
     }
 
     [Fact]
-    public async Task GenerateClientConfigJsonAsync_VmessQuic_EmitsQuicSettings()
+    public async Task GenerateClientConfigJsonAsync_VmessQuic_RejectsRemovedTransport()
     {
         var adapter = new XrayCoreAdapter();
         var node = new ProxyNode
@@ -81,16 +81,64 @@ public class XrayConfigGenerationTests
             Remark = "Legacy-VMess-QUIC"
         };
 
-        var jsonString = await adapter.GenerateClientConfigJsonAsync(node, 10808, 10809);
-        var rootNode = JsonNode.Parse(jsonString);
+        await Assert.ThrowsAsync<NotSupportedException>(() => adapter.GenerateClientConfigJsonAsync(node, 10808, 10809));
+    }
 
-        var proxyOutbound = rootNode!["outbounds"]!.AsArray()[0]!;
-        var user = proxyOutbound["settings"]!["vnext"]!.AsArray()[0]!["users"]!.AsArray()[0]!;
-        user["alterId"]!.GetValue<int>().Should().Be(4);
-        user["security"]!.GetValue<string>().Should().Be("chacha20-poly1305");
-        proxyOutbound["streamSettings"]!["network"]!.GetValue<string>().Should().Be("quic");
-        proxyOutbound["streamSettings"]!["quicSettings"]!["security"]!.GetValue<string>().Should().Be("aes-128-gcm");
-        proxyOutbound["streamSettings"]!["quicSettings"]!["key"]!.GetValue<string>().Should().Be("secret-key");
-        proxyOutbound["streamSettings"]!["quicSettings"]!["header"]!["type"]!.GetValue<string>().Should().Be("wechat-video");
+    [Fact]
+    public async Task GenerateClientConfigJsonAsync_VlessWithoutTls_RejectsXrayAndUsesSingBox()
+    {
+        var node = new ProxyNode
+        {
+            Protocol = ProxyProtocol.Vless,
+            Address = "170.114.45.6",
+            Port = 80,
+            UserId = "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            Transport = TransportType.Ws,
+            Security = SecurityType.None,
+            Host = "example.com",
+            Path = "/ws"
+        };
+
+        var xray = new XrayCoreAdapter();
+        xray.Supports(node.Protocol, node.Transport, node.Security).Should().BeFalse();
+        await Assert.ThrowsAsync<NotSupportedException>(() => xray.GenerateClientConfigJsonAsync(node, 10808, 10809));
+
+        var singBox = new SingBoxCoreAdapter();
+        singBox.Supports(node.Protocol, node.Transport, node.Security).Should().BeTrue();
+        var json = JsonNode.Parse(await singBox.GenerateClientConfigJsonAsync(node, 10808, 10809));
+        json!["outbounds"]!.AsArray()[0]!["type"]!.GetValue<string>().Should().Be("vless");
+        json["outbounds"]!.AsArray()[0]!["tls"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TlsConfig_OmitsRemovedXrayAllowInsecureAndSingBoxHandlesInsecureNode()
+    {
+        var node = new ProxyNode
+        {
+            Protocol = ProxyProtocol.Vmess,
+            Address = "198.51.100.10",
+            Port = 443,
+            UserId = "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            Transport = TransportType.Ws,
+            Security = SecurityType.Tls,
+            Insecure = true,
+            Host = "front.example.invalid",
+            Sni = "front.example.invalid",
+            Path = "/ws"
+        };
+
+        var xray = new XrayCoreAdapter();
+        xray.Supports(node).Should().BeFalse();
+        await Assert.ThrowsAsync<NotSupportedException>(() => xray.GenerateClientConfigJsonAsync(node, 10808, 10809));
+
+        node.Insecure = false;
+        var xrayConfig = JsonNode.Parse(await xray.GenerateClientConfigJsonAsync(node, 10808, 10809))!;
+        xrayConfig["outbounds"]!.AsArray()[0]!["streamSettings"]!["tlsSettings"]!["allowInsecure"].Should().BeNull();
+
+        node.Insecure = true;
+        var singBox = new SingBoxCoreAdapter();
+        singBox.Supports(node).Should().BeTrue();
+        var singBoxConfig = JsonNode.Parse(await singBox.GenerateClientConfigJsonAsync(node, 10808, 10809))!;
+        singBoxConfig["outbounds"]!.AsArray()[0]!["tls"]!["insecure"]!.GetValue<bool>().Should().BeTrue();
     }
 }
