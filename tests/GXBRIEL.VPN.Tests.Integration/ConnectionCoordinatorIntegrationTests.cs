@@ -182,6 +182,77 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task DisconnectCancelsAnInProgressAutoAttemptBeforeItCanChangeRouting()
+    {
+        var blockingChecker = new BlockingBaselineChecker();
+        await using var coordinator = CreateCoordinator(baselineChecker: blockingChecker);
+
+        var connectTask = coordinator.ConnectAutoAsync();
+        await blockingChecker.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        await coordinator.DisconnectAsync();
+        Assert.False(await connectTask.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(blockingChecker.CancellationObserved);
+        Assert.Equal(ConnectionState.Disconnected, coordinator.CurrentStatus.State);
+        Assert.True(_modeController.RoutingRestored);
+    }
+
+    [Fact]
+    public async Task ConcurrentFailoverRequestsAreCoalesced()
+    {
+        var blockingChecker = new BlockingBaselineChecker();
+        await using var coordinator = CreateCoordinator(baselineChecker: blockingChecker);
+        var status = (ActiveConnectionStatus)typeof(ConnectionCoordinator)
+            .GetField("_status", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(coordinator)!;
+        status.State = ConnectionState.Connected;
+        status.ActiveNode = new ProxyNode { Id = "active" };
+
+        var first = coordinator.TriggerFailoverAsync("test");
+        await blockingChecker.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var second = await coordinator.TriggerFailoverAsync("duplicate");
+
+        Assert.False(second);
+        Assert.Equal(1, blockingChecker.CheckCount);
+        await coordinator.DisconnectAsync();
+        Assert.False(await first.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(ConnectionState.Disconnected, coordinator.CurrentStatus.State);
+    }
+
+    [Fact]
+    public async Task AutomationPolicyKeepsDeadFilteringSeparateFromUnknownFallback()
+    {
+        await using var coordinator = CreateCoordinator();
+        coordinator.ConfigureAutomationPolicy(new AutomationPolicy { AllowUnknownFallback = false }, excludeDeadFromAuto: false);
+
+        var options = (AutoSelectionOptions)typeof(ConnectionCoordinator)
+            .GetField("_autoOptions", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(coordinator)!;
+        Assert.False(options.ExcludeDeadFromAuto);
+        Assert.False(options.AllowUnknownFallback);
+
+        coordinator.ConfigureAutomationPolicy(new AutomationPolicy { AllowUnknownFallback = true }, excludeDeadFromAuto: true);
+        Assert.True(options.ExcludeDeadFromAuto);
+        Assert.True(options.AllowUnknownFallback);
+    }
+
+    [Fact]
+    public async Task CoreCrashFailoverDoesNotMarkTheRemoteNodeDead()
+    {
+        var node = await AddHealthyNodeAsync("core-crash");
+        await using var coordinator = CreateCoordinator();
+        var status = (ActiveConnectionStatus)typeof(ConnectionCoordinator)
+            .GetField("_status", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(coordinator)!;
+        status.State = ConnectionState.Connected;
+        status.ActiveNode = node;
+
+        Assert.False(await coordinator.TriggerFailoverAsync("Active core process crashed unexpectedly."));
+
+        Assert.Equal(NodeHealthStatus.Healthy, (await _healthRepo.GetNodeHealthAsync(node.Id))!.Status);
+    }
+
+    [Fact]
     public async Task AutoContinuesToOtherCandidatesWhenLastKnownCoreCannotStart()
     {
         var last = await AddHealthyNodeAsync("last");
@@ -392,6 +463,113 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
         Assert.False(_monitor.IsMonitoring);
     }
 
+    [SkippableFact]
+    public async Task DisconnectDuringRoutingApplyCancelsCandidateAndLeavesVpnDisconnected()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+        var node = await AddHealthyNodeAsync("disconnect-during-switch");
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        _portAllocator.HttpPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        _packageManager.BinaryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        _coreRegistry.Adapter = new TestConfigAdapter();
+        _coreRegistry.Core.LaunchArgumentsTemplate = "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"";
+        var applyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _modeController.ApplyStarted = applyStarted;
+        _modeController.ApplyGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var jobs = new RecordingJobFactory();
+        await using var coordinator = CreateCoordinator(jobs: jobs);
+
+        var connectTask = coordinator.ConnectNodeAsync(node.Id);
+        await applyStarted.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        await coordinator.DisconnectAsync();
+
+        Assert.False(await connectTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(ConnectionState.Disconnected, coordinator.CurrentStatus.State);
+        Assert.Null(coordinator.CurrentStatus.ActiveNode);
+        Assert.True(_modeController.RoutingRestored);
+        Assert.False(_monitor.IsMonitoring);
+        Assert.True(jobs.Job.Disposed);
+        Assert.NotNull(jobs.Job.ProcessId);
+        Assert.False(IsProcessRunning(jobs.Job.ProcessId!.Value));
+    }
+
+    [SkippableFact]
+    public async Task CoreCrashDoesNotStartFailoverWhenAutoFailoverIsDisabled()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+        var node = await AddHealthyNodeAsync("core-crash-auto-off");
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        _portAllocator.HttpPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        _packageManager.BinaryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        _coreRegistry.Adapter = new TestConfigAdapter();
+        _coreRegistry.Core.LaunchArgumentsTemplate = "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"";
+        var jobs = new RecordingJobFactory();
+        await using var coordinator = CreateCoordinator(jobs: jobs);
+        coordinator.SetAutoFailoverEnabled(false);
+        var error = new TaskCompletionSource<ActiveConnectionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        coordinator.StateChanged += status =>
+        {
+            if (status.State == ConnectionState.Error) error.TrySetResult(status);
+        };
+
+        Assert.True(await coordinator.ConnectNodeAsync(node.Id));
+        Assert.Equal(ConnectionState.Verifying, coordinator.CurrentStatus.State);
+        Assert.NotNull(jobs.Job.ProcessId);
+        using (var core = System.Diagnostics.Process.GetProcessById(jobs.Job.ProcessId!.Value))
+            core.Kill(entireProcessTree: true);
+
+        var failed = await error.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("Автопереключение отключено", failed.StatusDetails, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(await _eventRepo.GetRecentEventsAsync(20), e => e.EventType == ActiveConnectionEventType.FailoverStarted);
+        Assert.True(_modeController.RoutingRestored);
+        Assert.False(_monitor.IsMonitoring);
+        Assert.True(jobs.Job.Disposed);
+    }
+
+    [SkippableFact]
+    public async Task FailedProactiveAlternativeRetainsVerifiedActiveTunnel()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+        var activeNode = await AddHealthyNodeAsync("active-verified-node");
+        await AddHealthyNodeAsync("unhealthy-switch-alternative");
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        _portAllocator.HttpPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        _packageManager.BinaryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe");
+        _coreRegistry.Adapter = new TestConfigAdapter { IsValid = true };
+        _coreRegistry.Core.LaunchArgumentsTemplate = "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60\"";
+        var jobs = new RecordingJobFactory();
+        await using var coordinator = CreateCoordinator(jobs: jobs);
+        var verified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        coordinator.StateChanged += status =>
+        {
+            if (status.State == ConnectionState.Connected) verified.TrySetResult();
+        };
+
+        Assert.True(await coordinator.ConnectNodeAsync(activeNode.Id));
+        var activeProcessId = jobs.Job.ProcessId!.Value;
+        _monitor.ReportSuccess(35);
+        await verified.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        _monitor.ProbeResults.Enqueue(false);
+
+        var failover = typeof(ConnectionCoordinator).GetMethod("TriggerFailoverCoreAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var failoverTask = (Task<bool>)failover.Invoke(coordinator, [
+            "Simulated proactive latency switch", true, CancellationToken.None])!;
+
+        Assert.False(await failoverTask.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(ConnectionState.Connected, coordinator.CurrentStatus.State);
+        Assert.Equal(activeNode.Id, coordinator.CurrentStatus.ActiveNode?.Id);
+        Assert.True(_modeController.RoutingApplied);
+        Assert.False(_modeController.RoutingRestored);
+        Assert.True(IsProcessRunning(activeProcessId));
+    }
+
     private static bool IsProcessRunning(int id)
     {
         try { using var process = System.Diagnostics.Process.GetProcessById(id); return !process.HasExited; }
@@ -521,9 +699,9 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
     }
 
     private ConnectionCoordinator CreateCoordinator(IDesiredStateService? desired = null, IJobObjectFactory? jobs = null,
-        IAutoNodeSelector? selector = null) =>
+        IAutoNodeSelector? selector = null, IBaselineNetworkChecker? baselineChecker = null) =>
         new(_subRepo, _healthRepo, selector ?? _selector, _coreRegistry, _packageManager, _portAllocator,
-            _baselineChecker, _modeController, _monitor, _eventRepo, _healthEngine, desiredStateService: desired,
+            baselineChecker ?? _baselineChecker, _modeController, _monitor, _eventRepo, _healthEngine, desiredStateService: desired,
             jobObjectFactory: jobs);
 
     private async Task<ProxyNode> AddHealthyNodeAsync(string id, bool excluded = false, bool disabledSubscription = false,
@@ -589,13 +767,17 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
         public bool RoutingApplied { get; private set; }
         public bool RoutingRestored { get; private set; }
         public bool ThrowOnApply { get; set; }
+        public TaskCompletionSource? ApplyStarted { get; set; }
+        public TaskCompletionSource? ApplyGate { get; set; }
 
-        public Task ApplyRoutingAsync(int localHttpPort, int localSocksPort, CancellationToken ct = default)
+        public async Task ApplyRoutingAsync(int localHttpPort, int localSocksPort, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             if (ThrowOnApply) throw new InvalidOperationException("Simulated proxy write failure");
             RoutingApplied = true;
             RoutingRestored = false;
-            return Task.CompletedTask;
+            ApplyStarted?.TrySetResult();
+            if (ApplyGate != null) await ApplyGate.Task.WaitAsync(ct);
         }
 
         public Task RestoreRoutingAsync(CancellationToken ct = default)
@@ -736,6 +918,33 @@ public sealed class ConnectionCoordinatorIntegrationTests : IAsyncDisposable
             return Task.FromResult(_available);
         }
         public Task<(bool IsOk, int LatencyMs, string? Error)> ProbeBaselineAsync(CancellationToken ct = default) => Task.FromResult((_available, 20, (string?)null));
+    }
+
+    private sealed class BlockingBaselineChecker : IBaselineNetworkChecker
+    {
+        private int _checkCount;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool CancellationObserved { get; private set; }
+        public int CheckCount => Volatile.Read(ref _checkCount);
+
+        public async Task<bool> IsNetworkAvailableAsync(CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _checkCount);
+            Entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                CancellationObserved = true;
+                throw;
+            }
+        }
+
+        public Task<(bool IsOk, int LatencyMs, string? Error)> ProbeBaselineAsync(CancellationToken ct = default) =>
+            Task.FromResult((true, 20, (string?)null));
     }
 
     private sealed class FakeHealthEngine : INodeHealthEngine

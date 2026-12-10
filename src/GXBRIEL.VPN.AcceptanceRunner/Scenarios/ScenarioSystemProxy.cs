@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using GXBRIEL.VPN.Domain.Models;
 using GXBRIEL.VPN.Windows.Proxy;
 
 namespace GXBRIEL.VPN.AcceptanceRunner.Scenarios;
@@ -17,21 +18,27 @@ public static class ScenarioSystemProxy
 
         var sw = Stopwatch.StartNew();
         var proxyManager = new SystemProxyManager();
+        SystemProxySnapshot? initialSnapshot = null;
+        TcpListener? listener = null;
+        CancellationTokenSource? listenerCts = null;
+        Task? acceptTask = null;
+        var proxyMayHaveChanged = false;
 
         try
         {
             artifacts.Log("[Scenario B] Step 1: Capturing initial System Proxy snapshot...");
-            var initialSnapshot = await proxyManager.CaptureSnapshotAsync();
-            artifacts.Log($"[Scenario B] Initial State: Enable={initialSnapshot.ProxyEnable}, Server='{initialSnapshot.ProxyServer}', Override='{initialSnapshot.ProxyOverride}', PAC='{initialSnapshot.AutoConfigURL}'");
+            initialSnapshot = await proxyManager.CaptureSnapshotAsync();
+            artifacts.Log($"[Scenario B] Initial State: Enable={initialSnapshot.ProxyEnable}, ProxyConfigured={!string.IsNullOrWhiteSpace(initialSnapshot.ProxyServer)}, PacConfigured={!string.IsNullOrWhiteSpace(initialSnapshot.AutoConfigURL)} (values redacted)");
 
             // Step 2: Spin up lightweight local mock HTTP proxy listener to test system proxy mechanics
             var testPort = 11899;
-            using var listener = new TcpListener(IPAddress.Loopback, testPort);
+            listener = new TcpListener(IPAddress.Loopback, testPort);
             listener.Start();
             artifacts.Log($"[Scenario B] Step 2: Test listener ready on 127.0.0.1:{testPort}");
 
-            using var cts = new CancellationTokenSource();
-            var acceptTask = Task.Run(async () =>
+            listenerCts = new CancellationTokenSource();
+            var cts = listenerCts;
+            acceptTask = Task.Run(async () =>
             {
                 while (!cts.Token.IsCancellationRequested)
                 {
@@ -67,6 +74,7 @@ public static class ScenarioSystemProxy
 
             // Step 3: Apply System Proxy
             artifacts.Log($"[Scenario B] Step 3: Setting system proxy to 127.0.0.1:{testPort} and notifying WinINet...");
+            proxyMayHaveChanged = true;
             await proxyManager.ApplyProxyAsync(testPort, testPort);
 
             // Verify registry updated
@@ -111,10 +119,7 @@ public static class ScenarioSystemProxy
             await proxyManager.RestoreSnapshotAsync(initialSnapshot);
 
             var restoredSnapshot = await proxyManager.CaptureSnapshotAsync();
-            var matches = (restoredSnapshot.ProxyEnable == initialSnapshot.ProxyEnable) &&
-                          (restoredSnapshot.ProxyServer == initialSnapshot.ProxyServer) &&
-                          (restoredSnapshot.ProxyOverride == initialSnapshot.ProxyOverride) &&
-                          (restoredSnapshot.AutoConfigURL == initialSnapshot.AutoConfigURL);
+            var matches = SnapshotsMatch(initialSnapshot, restoredSnapshot);
 
             if (!matches)
             {
@@ -122,10 +127,12 @@ public static class ScenarioSystemProxy
                 result.Reason = "Restored proxy state does not match initial state perfectly.";
                 return result;
             }
+            proxyMayHaveChanged = false;
             artifacts.Log("[Scenario B] Exact initial state restored successfully.");
 
             // Step 6: Test Stale Proxy Recovery
             artifacts.Log("[Scenario B] Step 6: Injecting simulated stale proxy (127.0.0.1:54321 with no process listening)...");
+            proxyMayHaveChanged = true;
             await proxyManager.ApplyProxyAsync(54321, 54321);
             var isStale = await proxyManager.DetectAndRecoverStaleProxyAsync();
             artifacts.Log($"[Scenario B] Stale proxy detection & recovery result: {isStale}");
@@ -142,6 +149,10 @@ public static class ScenarioSystemProxy
 
             // Restore initial snapshot once more to ensure system safety
             await proxyManager.RestoreSnapshotAsync(initialSnapshot);
+            var finalRestoredSnapshot = await proxyManager.CaptureSnapshotAsync();
+            if (!SnapshotsMatch(initialSnapshot, finalRestoredSnapshot))
+                throw new InvalidOperationException("Final Windows proxy state does not match the initial snapshot.");
+            proxyMayHaveChanged = false;
 
             result.Status = "PASS";
             result.Reason = "System Proxy snapshot capture, WinINet notify, dual-request execution, exact restoration, and stale recovery all succeeded.";
@@ -160,10 +171,44 @@ public static class ScenarioSystemProxy
         }
         finally
         {
+            listenerCts?.Cancel();
+            listener?.Stop();
+            if (acceptTask != null)
+            {
+                try { await acceptTask; }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                catch (SocketException) { }
+            }
+            listenerCts?.Dispose();
+
+            if (initialSnapshot != null && proxyMayHaveChanged)
+            {
+                try
+                {
+                    await proxyManager.RestoreSnapshotAsync(initialSnapshot);
+                    var restored = await proxyManager.CaptureSnapshotAsync();
+                    if (!SnapshotsMatch(initialSnapshot, restored))
+                        throw new InvalidOperationException("Windows proxy settings differ from the captured initial state after cleanup.");
+                    artifacts.Log("[Scenario B] Emergency cleanup restored the initial System Proxy snapshot.");
+                }
+                catch (Exception restoreException)
+                {
+                    result.Status = "FAIL";
+                    result.Reason = $"Failed to restore the initial Windows proxy settings: {restoreException.Message}";
+                    artifacts.Log($"[Scenario B] CRITICAL CLEANUP ERROR: {restoreException}");
+                }
+            }
             sw.Stop();
             result.DurationMs = sw.ElapsedMilliseconds;
         }
 
         return result;
     }
+
+    private static bool SnapshotsMatch(SystemProxySnapshot expected, SystemProxySnapshot actual) =>
+        expected.ProxyEnable == actual.ProxyEnable &&
+        expected.ProxyServer == actual.ProxyServer &&
+        expected.ProxyOverride == actual.ProxyOverride &&
+        expected.AutoConfigURL == actual.AutoConfigURL;
 }

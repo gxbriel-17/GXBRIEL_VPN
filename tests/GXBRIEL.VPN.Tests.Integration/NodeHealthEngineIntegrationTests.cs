@@ -251,6 +251,7 @@ public sealed class NodeHealthEngineIntegrationTests : IAsyncDisposable
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"xray_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
+        Process? proc = null;
 
         try
         {
@@ -277,19 +278,50 @@ public sealed class NodeHealthEngineIntegrationTests : IAsyncDisposable
                 Arguments = $"run -c \"{cfgPath}\"",
                 WorkingDirectory = tempDir,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
             };
-            using var proc = Process.Start(psi)!;
+            proc = Process.Start(psi)!;
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
 
-            using var tcp = new System.Net.Sockets.TcpClient();
-            await Task.Delay(200);
-            await tcp.ConnectAsync("127.0.0.1", 10871);
-            Assert.True(tcp.Connected);
+            var listening = false;
+            var startupDeadline = System.Diagnostics.Stopwatch.StartNew();
+            while (startupDeadline.Elapsed < TimeSpan.FromSeconds(5) && !proc.HasExited)
+            {
+                using var tcp = new System.Net.Sockets.TcpClient();
+                try
+                {
+                    await tcp.ConnectAsync("127.0.0.1", 10871);
+                    listening = tcp.Connected;
+                    if (listening) break;
+                }
+                catch (System.Net.Sockets.SocketException)
+                {
+                    await Task.Delay(50);
+                }
+            }
 
-            try { proc.Kill(); } catch {}
+            if (!listening)
+            {
+                if (!proc.HasExited)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    try { await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+                }
+                var output = string.Join(Environment.NewLine, await Task.WhenAll(stdoutTask, stderrTask));
+                Assert.Fail($"Xray failed to start its local inbound: {output}");
+            }
         }
         finally
         {
+            if (proc is { HasExited: false })
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                try { await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+            }
+            proc?.Dispose();
             if (Directory.Exists(tempDir))
             {
                 try { Directory.Delete(tempDir, recursive: true); } catch {}

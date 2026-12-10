@@ -43,6 +43,78 @@ public sealed class AutoNodeSelectorUnitTests
     }
 
     [Fact]
+    public void SelectBestNode_RevalidatesStaleDeadNodeEvenWhenUnknownFallbackIsDisabled()
+    {
+        var staleDead = CreateNode("stale", "Stale Dead Node");
+        var health = new NodeHealth
+        {
+            NodeId = staleDead.Id,
+            Status = NodeHealthStatus.Dead,
+            ConsecutiveFailures = 4,
+            LastFailureAt = DateTime.UtcNow.AddMinutes(-20),
+            LastTestedAt = DateTime.UtcNow.AddMinutes(-20)
+        };
+
+        var result = _selector.SelectBestNode([staleDead], new Dictionary<string, NodeHealth> { [staleDead.Id] = health },
+            new Dictionary<string, Subscription>(), new AutoSelectionOptions
+            {
+                AllowUnknownFallback = false,
+                MaxStaleFailureAge = TimeSpan.FromMinutes(15)
+            });
+
+        result.SelectedNode.Should().Be(staleDead);
+        result.RankedCandidates.Single().Eligibility.Should().Be(CandidateEligibility.EligibleUnknownFallback);
+    }
+
+    [Fact]
+    public void SelectBestNode_ExcludeDeadSettingIsIndependentFromUnknownFallback()
+    {
+        var dead = CreateNode("dead", "Recently Dead Node");
+        var health = new NodeHealth
+        {
+            NodeId = dead.Id,
+            Status = NodeHealthStatus.Dead,
+            ConsecutiveFailures = 3,
+            LastFailureAt = DateTime.UtcNow.AddMinutes(-1),
+            LastTestedAt = DateTime.UtcNow.AddMinutes(-1)
+        };
+
+        var result = _selector.SelectBestNode([dead], new Dictionary<string, NodeHealth> { [dead.Id] = health },
+            new Dictionary<string, Subscription>(), new AutoSelectionOptions
+            {
+                AllowUnknownFallback = false,
+                ExcludeDeadFromAuto = false
+            });
+
+        result.SelectedNode.Should().Be(dead);
+        result.RankedCandidates.Single().Eligibility.Should().Be(CandidateEligibility.EligibleUnknownFallback);
+    }
+
+    [Fact]
+    public void SelectBestNode_DoesNotRevalidateDeadNodesDuringCooldown()
+    {
+        var staleDead = CreateNode("stale", "Stale Dead Node");
+        var health = new NodeHealth
+        {
+            NodeId = staleDead.Id,
+            Status = NodeHealthStatus.Dead,
+            ConsecutiveFailures = 4,
+            LastFailureAt = DateTime.UtcNow.AddDays(-1),
+            LastTestedAt = DateTime.UtcNow.AddDays(-1)
+        };
+
+        var result = _selector.SelectBestNode([staleDead], new Dictionary<string, NodeHealth> { [staleDead.Id] = health },
+            new Dictionary<string, Subscription>(), new AutoSelectionOptions
+            {
+                AllowUnknownFallback = false,
+                MaxStaleFailureAge = TimeSpan.FromMinutes(15)
+            }, nodeCooldowns: new Dictionary<string, DateTime> { [staleDead.Id] = DateTime.UtcNow.AddMinutes(2) });
+
+        result.IsSuccess.Should().BeFalse();
+        result.RankedCandidates.Single().Eligibility.Should().Be(CandidateEligibility.ExcludedCooldown);
+    }
+
+    [Fact]
     public void SelectBestNode_ExcludesUnsupportedNodes()
     {
         var node1 = CreateNode("n1", "Unsupported Node");

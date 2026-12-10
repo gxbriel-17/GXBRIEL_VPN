@@ -9,6 +9,7 @@ public sealed class AutoSelectionOptions
     public int MinimumCandidateConfidence { get; set; } = 25;
     public int FastCandidateBatchSize { get; set; } = 3;
     public bool AllowUnknownFallback { get; set; } = true;
+    public bool ExcludeDeadFromAuto { get; set; } = true;
     public double ScoreWeight { get; set; } = 0.70;
     public double ConfidenceWeight { get; set; } = 0.30;
     public TimeSpan MaxStaleFailureAge { get; set; } = TimeSpan.FromMinutes(15);
