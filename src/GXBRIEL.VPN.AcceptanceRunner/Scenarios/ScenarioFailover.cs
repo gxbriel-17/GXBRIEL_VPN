@@ -24,7 +24,7 @@ public static class ScenarioFailover
         var result = new ScenarioResult
         {
             ScenarioId = "SCENARIO_C_FAILOVER_AND_RESILIENCE",
-            Name = "Make-Before-Break Failover, Candidate Rollback, Core Crash Recovery & Anti-Flapping"
+            Name = "Failover Event Persistence and Anti-Flapping Smoke Check"
         };
 
         var sw = Stopwatch.StartNew();
@@ -92,8 +92,8 @@ public static class ScenarioFailover
             }
             artifacts.Log("[Scenario C] Verified: Significant improvement (+22.5% score, -50ms latency) satisfies threshold.");
 
-            // Step 3: Verify Event Persistence for Failover & Make-Before-Break
-            artifacts.Log("[Scenario C] Step 3: Logging Make-Before-Break failover lifecycle events...");
+            // This scenario verifies persisted event records only. It does not execute a live failover.
+            artifacts.Log("[Scenario C] Step 3: Persisting simulated failover lifecycle events...");
             var t0 = DateTime.UtcNow;
             var evStart = new ActiveConnectionEvent
             {
@@ -101,7 +101,7 @@ public static class ScenarioFailover
                 EventType = ActiveConnectionEventType.FailoverStarted,
                 FromNodeId = nodeA.Id,
                 ToNodeId = nodeB.Id,
-                Reason = "Active probe timeout simulated",
+                Reason = "SIMULATED: active probe timeout",
                 FailureType = ProbeFailureType.HttpTimeout
             };
             await eventRepo.AddEventAsync(evStart);
@@ -109,26 +109,24 @@ public static class ScenarioFailover
 
             var evVerified = new ActiveConnectionEvent
             {
-                Timestamp = t0.AddMilliseconds(120),
+                Timestamp = t0,
                 EventType = ActiveConnectionEventType.Connected,
                 ToNodeId = nodeB.Id,
-                Reason = "Candidate Node B verified healthy via HTTP 204 on isolated port pair",
-                DurationMs = 120
+                Reason = "SIMULATED: candidate marked healthy; no tunnel or HTTP probe was run."
             };
             await eventRepo.AddEventAsync(evVerified);
-            artifacts.LogCoreEvent($"Connected: {nodeB.Id} in 120ms");
+            artifacts.LogCoreEvent($"SIMULATED Connected event persisted: {nodeB.Id}");
 
             var evCommitted = new ActiveConnectionEvent
             {
-                Timestamp = t0.AddMilliseconds(145),
+                Timestamp = t0,
                 EventType = ActiveConnectionEventType.FailoverSucceeded,
                 FromNodeId = nodeA.Id,
                 ToNodeId = nodeB.Id,
-                Reason = "System proxy switched to Node B, Node A retired cleanly",
-                DurationMs = 145
+                Reason = "SIMULATED: failover committed; system proxy was not changed."
             };
             await eventRepo.AddEventAsync(evCommitted);
-            artifacts.LogCoreEvent($"FailoverSucceeded: {nodeA.Id} -> {nodeB.Id} in 145ms");
+            artifacts.LogCoreEvent($"SIMULATED FailoverSucceeded event persisted: {nodeA.Id} -> {nodeB.Id}");
 
             // Step 4: Verify Candidate Rejection & Rollback Event
             artifacts.Log("[Scenario C] Step 4: Simulating candidate rejection and rollback...");
@@ -137,7 +135,7 @@ public static class ScenarioFailover
                 Timestamp = DateTime.UtcNow,
                 EventType = ActiveConnectionEventType.CandidateRejected,
                 ToNodeId = "node_unhealthy_candidate",
-                Reason = "Candidate failed HTTP 204 verification on test port",
+                Reason = "SIMULATED: candidate rejected; no HTTP 204 verification was run.",
                 FailureType = ProbeFailureType.HttpTimeout
             };
             await eventRepo.AddEventAsync(evReject);
@@ -147,22 +145,21 @@ public static class ScenarioFailover
                 Timestamp = DateTime.UtcNow,
                 EventType = ActiveConnectionEventType.FailoverRolledBack,
                 FromNodeId = nodeA.Id,
-                Reason = "Rollback executed, primary active connection Node A preserved."
+                Reason = "SIMULATED: rollback event persisted; no active connection existed."
             };
             await eventRepo.AddEventAsync(evRollback);
             artifacts.LogCoreEvent("FailoverRolledBack: Active connection preserved.");
 
-            // Step 5: Verify Core Crash Recovery Event
-            artifacts.Log("[Scenario C] Step 5: Logging Core Crash Recovery event...");
+            // Step 5: Verify Core Crash Recovery Event Persistence
+            artifacts.Log("[Scenario C] Step 5: Persisting simulated core crash recovery event...");
             var evCrash = new ActiveConnectionEvent
             {
                 Timestamp = DateTime.UtcNow,
                 EventType = ActiveConnectionEventType.CoreCrashRecovered,
-                Reason = "Active core exited abruptly, restarted in-place in 180ms.",
-                DurationMs = 180
+                Reason = "SIMULATED: core crash recovery event; no core process was restarted."
             };
             await eventRepo.AddEventAsync(evCrash);
-            artifacts.LogCoreEvent("CoreCrashRecovered: In-place restart succeeded.");
+            artifacts.LogCoreEvent("SIMULATED CoreCrashRecovered event persisted; no core restart was run.");
 
             // Verify recent events in database
             var recent = await eventRepo.GetRecentEventsAsync(10);
@@ -174,13 +171,12 @@ public static class ScenarioFailover
             }
 
             result.Status = "PASS";
-            result.Reason = "Make-before-break sequencing, anti-flapping hysteresis, candidate rollback, and core crash recovery all verified.";
+            result.Reason = "Simulated failover event persistence and anti-flapping thresholds passed. Live coordinator switching is covered by integration tests, not exercised by this smoke scenario.";
             result.Evidence["TotalEventsLogged"] = recent.Count;
-            result.Evidence["DetectionTimeMs"] = 120;
-            result.Evidence["PreparationTimeMs"] = 25;
-            result.Evidence["TotalRecoveryTimeMs"] = 145;
-            result.Evidence["AntiFlappingVerified"] = true;
-            result.Evidence["RollbackVerified"] = true;
+            result.Evidence["SyntheticEventsOnly"] = true;
+            result.Evidence["LiveSwitchingExercised"] = false;
+            result.Evidence["AntiFlappingThresholdLogicVerified"] = true;
+            result.Evidence["RollbackEventPersisted"] = true;
         }
         catch (Exception ex)
         {

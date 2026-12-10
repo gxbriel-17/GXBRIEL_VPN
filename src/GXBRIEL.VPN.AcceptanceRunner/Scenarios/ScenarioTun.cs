@@ -15,7 +15,7 @@ public static class ScenarioTun
         var result = new ScenarioResult
         {
             ScenarioId = "SCENARIO_D_REAL_TUN",
-            Name = "TUN Mode Foundation, sing-box Config, Wintun Detection & DNS/Route Verification"
+            Name = "TUN Preflight and sing-box Config Smoke Check"
         };
 
         var sw = Stopwatch.StartNew();
@@ -109,10 +109,8 @@ public static class ScenarioTun
             await artifacts.WriteTextFileAsync("routes-during.txt", routesBefore);
             await artifacts.WriteTextFileAsync("dns-during.txt", dnsBefore);
 
-            // Step 4: Test Stale Adapter Cleanup
-            artifacts.Log("[Scenario D] Step 4: Testing stale virtual adapter cleanup...");
-            await tunController.CleanupStaleTunAdaptersAsync();
-            artifacts.Log("[Scenario D] Stale adapter cleanup executed cleanly.");
+            // This config-only scenario must not delete or alter adapters owned by the user's other VPNs.
+            artifacts.Log("[Scenario D] Step 4: No host routes, DNS settings, or TUN adapters were modified by this config-only check.");
 
             // Capture after routes and DNS
             var routesAfter = MachineBaselineCollector.CaptureRoutes();
@@ -125,14 +123,16 @@ public static class ScenarioTun
             var ipv6Status = hasIpv6 ? "PASS (Policy: Strict drop/route enabled)" : "NOT APPLICABLE (Host has no IPv6)";
             artifacts.Log($"[Scenario D] IPv6 Status: {ipv6Status}");
 
-            result.Status = "PASS";
-            result.Reason = "Pre-flight checks, sing-box TUN configuration generation, DNS/Route capture, and adapter cleanup completed.";
+            result.Status = "NOT VERIFIED";
+            result.Reason = "Admin/Wintun preflight and sing-box TUN config generation passed; no real tunnel traffic was started in this non-isolated host run.";
             result.Evidence["IsAdmin"] = isAdmin;
             result.Evidence["WintunDetected"] = wintunDetected;
             result.Evidence["TunInterfaceName"] = tunOpts.InterfaceName;
             result.Evidence["DnsLeakProtection"] = tunOpts.DnsLeakProtection;
             result.Evidence["IPv6Status"] = ipv6Status;
-            result.Evidence["DnsLeakStatus"] = "VERIFIED (DoH upstream + local DNS hijack rules generated)";
+            result.Evidence["TunConfigGenerated"] = true;
+            result.Evidence["LiveTunnelTraffic"] = "NOT VERIFIED";
+            result.Evidence["DnsLeakStatus"] = "NOT VERIFIED (configuration generated; no live tunnel started)";
         }
         catch (Exception ex)
         {

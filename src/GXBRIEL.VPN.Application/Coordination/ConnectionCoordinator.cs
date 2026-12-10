@@ -34,6 +34,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     private int _networkAddressChangeCounter;
 
     private readonly object _stateLock = new();
+    private readonly SemaphoreSlim _connectionOperationGate = new(1, 1);
     private ActiveConnectionStatus _status = new();
     private FailoverOptions _failoverOptions = new();
     private AutoSelectionOptions _autoOptions = new();
@@ -52,6 +53,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     private int _consecutiveSlowSamples;
     private readonly ConcurrentDictionary<string, DateTime> _nodeCooldowns = new(StringComparer.Ordinal);
     private bool _disposed;
+    private CancellationTokenSource? _activeAttemptCts;
+    private long _operationGeneration;
+    private bool _disconnectRequested;
+    private int _failoverRequestInFlight;
     private readonly SemaphoreSlim _monitorResultGate = new(1, 1);
     private readonly SemaphoreSlim _routingGate = new(1, 1);
     private CancellationTokenSource? _resumeCts;
@@ -75,7 +80,8 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     {
         ArgumentNullException.ThrowIfNull(policy);
         _autoOptions.Policy = policy;
-        _autoOptions.AllowUnknownFallback = !excludeDeadFromAuto || policy.AllowUnknownFallback;
+        _autoOptions.ExcludeDeadFromAuto = excludeDeadFromAuto;
+        _autoOptions.AllowUnknownFallback = policy.AllowUnknownFallback;
         _autoOptions.MinimumCandidateConfidence = (int)Math.Round(policy.MinConfidenceRequirement);
 
         _failoverOptions.FailureConfirmationThreshold = Math.Max(1, policy.MaxConsecutiveFailuresBeforeFailover);
@@ -351,26 +357,61 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
     private async Task<bool> RunConnectionAttemptAsync(string label, Func<CancellationToken, Task<bool>> attempt, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        var requestedGeneration = Interlocked.Read(ref _operationGeneration);
+        await _connectionOperationGate.WaitAsync(ct).ConfigureAwait(false);
+        CancellationTokenSource? operationCts = null;
         var timeoutSeconds = Math.Clamp(_failoverOptions.OverallConnectionTimeoutSeconds, 1, 120);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-        var timer = Stopwatch.StartNew();
         try
         {
-            return await attempt(deadline.Token);
+            lock (_stateLock)
+            {
+                if (_disconnectRequested || requestedGeneration != _operationGeneration || _disposed)
+                    return false;
+
+                operationCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                _activeAttemptCts = operationCts;
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(operationCts.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            var timer = Stopwatch.StartNew();
+            try
+            {
+                return await attempt(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                OnConnectionCancelled();
+                throw;
+            }
+            catch (OperationCanceledException) when (operationCts.IsCancellationRequested)
+            {
+                bool disconnectRequested;
+                lock (_stateLock) disconnectRequested = _disconnectRequested;
+                if (!disconnectRequested) OnConnectionCancelled();
+                return false;
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                var message = $"{label}: превышено время подключения ({timeoutSeconds} с). Проверьте сеть или выберите другой сервер.";
+                _logger?.LogWarning("{Message}; elapsed {ElapsedMs} ms", message, timer.ElapsedMilliseconds);
+                var existingConnectionIsWorking = _activeProcess is { HasExited: false } && _activeTrafficVerified;
+                TransitionState(existingConnectionIsWorking ? ConnectionState.Connected : ConnectionState.Error,
+                    existingConnectionIsWorking ? $"{message} Существующее соединение сохранено." : message);
+                await RecordEventAsync(ActiveConnectionEventType.CandidateRejected, message, durationMs: (int)timer.ElapsedMilliseconds);
+                return false;
+            }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        finally
         {
-            OnConnectionCancelled();
-            throw;
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-        {
-            var message = $"{label}: превышено время подключения ({timeoutSeconds} с). Проверьте сеть или выберите другой сервер.";
-            _logger?.LogWarning("{Message}; elapsed {ElapsedMs} ms", message, timer.ElapsedMilliseconds);
-            TransitionState(ConnectionState.Error, message);
-            await RecordEventAsync(ActiveConnectionEventType.CandidateRejected, message, durationMs: (int)timer.ElapsedMilliseconds);
-            return false;
+            lock (_stateLock)
+            {
+                if (ReferenceEquals(_activeAttemptCts, operationCts))
+                    _activeAttemptCts = null;
+            }
+            operationCts?.Dispose();
+            _connectionOperationGate.Release();
         }
     }
 
@@ -439,9 +480,22 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     public async Task DisconnectAsync(CancellationToken ct = default)
     {
         CancelPendingResume();
-        await _routingGate.WaitAsync(CancellationToken.None);
+        CancellationTokenSource? activeAttempt;
+        lock (_stateLock)
+        {
+            _disconnectRequested = true;
+            Interlocked.Increment(ref _operationGeneration);
+            activeAttempt = _activeAttemptCts;
+        }
+        try { activeAttempt?.Cancel(); }
+        catch (ObjectDisposedException) { }
+
+        await _connectionOperationGate.WaitAsync(CancellationToken.None);
         try
         {
+            await _routingGate.WaitAsync(CancellationToken.None);
+            try
+            {
             lock (_stateLock)
             {
                 _wasConnectedBeforeSleep = false;
@@ -485,8 +539,14 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             TransitionState(ConnectionState.Disconnected, "Disconnected.");
             await PersistDesiredConnectionStateAsync(ConnectionState.Disconnected, null, CancellationToken.None);
             await RecordEventAsync(ActiveConnectionEventType.Disconnected, "User disconnected.");
+            }
+            finally { _routingGate.Release(); }
         }
-        finally { _routingGate.Release(); }
+        finally
+        {
+            lock (_stateLock) _disconnectRequested = false;
+            _connectionOperationGate.Release();
+        }
     }
 
     public Task<bool> TriggerFailoverAsync(string reason, CancellationToken ct = default)
@@ -494,9 +554,33 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
     private async Task<bool> TriggerFailoverCoreAsync(string reason, bool proactive, CancellationToken ct)
     {
+        if (Interlocked.CompareExchange(ref _failoverRequestInFlight, 1, 0) != 0)
+            return false;
+
+        try
+        {
+            lock (_stateLock)
+            {
+                if (_status.State is ConnectionState.Disconnected or ConnectionState.Stopping or ConnectionState.FailingOver or
+                    ConnectionState.Connecting or ConnectionState.SelectingCandidate)
+                    return false;
+            }
+
+            return await RunConnectionAttemptAsync("Failover", token => TriggerFailoverOperationAsync(reason, proactive, token), ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _failoverRequestInFlight, 0);
+        }
+    }
+
+    private async Task<bool> TriggerFailoverOperationAsync(string reason, bool proactive, CancellationToken ct)
+    {
         lock (_stateLock)
         {
-            if (_status.State is ConnectionState.Disconnected or ConnectionState.Stopping or ConnectionState.FailingOver)
+            if (_status.State is ConnectionState.Disconnected or ConnectionState.Stopping or ConnectionState.FailingOver or
+                ConnectionState.Connecting or ConnectionState.SelectingCandidate)
                 return false;
         }
 
@@ -524,9 +608,16 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             allNodes = allNodes.Where(n => n.Id != previousNodeId).ToList();
             if (!proactive)
             {
-                _nodeCooldowns[previousNodeId] = DateTime.UtcNow.Add(_failoverOptions.CooldownTimeoutFailure);
-                if (!allHealth.TryGetValue(previousNodeId, out var previousHealth) || previousHealth.Status != NodeHealthStatus.Dead)
-                    await MarkNodeDeadAsync(previousNodeId, reason);
+                if (IsCoreFailureReason(reason))
+                {
+                    _nodeCooldowns[previousNodeId] = DateTime.UtcNow.Add(_failoverOptions.CooldownGenericFailure);
+                }
+                else
+                {
+                    _nodeCooldowns[previousNodeId] = DateTime.UtcNow.Add(_failoverOptions.CooldownTimeoutFailure);
+                    if (!allHealth.TryGetValue(previousNodeId, out var previousHealth) || previousHealth.Status != NodeHealthStatus.Dead)
+                        await MarkNodeDeadAsync(previousNodeId, reason);
+                }
             }
         }
 
@@ -535,6 +626,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             RequiredCountryCode = _autoOptions.RequiredCountryCode,
             Policy = _autoOptions.Policy,
             AllowUnknownFallback = _autoOptions.AllowUnknownFallback,
+            ExcludeDeadFromAuto = _autoOptions.ExcludeDeadFromAuto,
             MinimumCandidateConfidence = _autoOptions.MinimumCandidateConfidence,
             PreferredCountries = _autoOptions.PreferredCountries,
             ExcludedCountries = _autoOptions.ExcludedCountries,
@@ -542,13 +634,19 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             ExcludedNodeIds = _autoOptions.ExcludedNodeIds,
             PreferredProtocols = _autoOptions.PreferredProtocols,
             PreferredSubscriptionId = _autoOptions.PreferredSubscriptionId,
-            FastCandidateBatchSize = _autoOptions.FastCandidateBatchSize
+            FastCandidateBatchSize = _autoOptions.FastCandidateBatchSize,
+            MaxStaleFailureAge = _autoOptions.MaxStaleFailureAge,
+            DefaultCooldownPeriod = _autoOptions.DefaultCooldownPeriod
         };
 
         var selection = _nodeSelector.SelectBestNode(allNodes, allHealth, allSubs, failoverOptions, _modeController.Mode, _nodeCooldowns);
         if (!selection.IsSuccess || selection.SelectedNode == null)
         {
-            selection = await _nodeSelector.SelectAndVerifyCandidateAsync(allNodes, allHealth, allSubs, failoverOptions, _healthEngine, _modeController.Mode, ct);
+            var now = DateTime.UtcNow;
+            var candidatesOutsideCooldown = allNodes.Where(node =>
+                !_nodeCooldowns.TryGetValue(node.Id, out var expiresAt) || expiresAt <= now).ToList();
+            selection = await _nodeSelector.SelectAndVerifyCandidateAsync(candidatesOutsideCooldown, allHealth, allSubs,
+                failoverOptions, _healthEngine, _modeController.Mode, ct);
         }
         if (!selection.IsSuccess || selection.SelectedNode == null)
         {
@@ -737,6 +835,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
                     lock (_stateLock)
                     {
+                        Interlocked.Increment(ref _operationGeneration);
                         _activeProcess = newProc;
                         _activeJobObject = newJob;
                         _activeTempDir = newDir;
@@ -1047,6 +1146,14 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
     private static IReadOnlyDictionary<string, string?> GetPreferredCoreIds(AutoSelectionResult selection) =>
         selection.RankedCandidates.ToDictionary(candidate => candidate.NodeId, candidate => candidate.SelectedCoreId, StringComparer.Ordinal);
+
+    private static bool IsCoreFailureReason(string reason) =>
+        reason.Contains("core", StringComparison.OrdinalIgnoreCase) ||
+        reason.Contains("config", StringComparison.OrdinalIgnoreCase) ||
+        reason.Contains("inbound", StringComparison.OrdinalIgnoreCase) ||
+        reason.Contains("wintun", StringComparison.OrdinalIgnoreCase) ||
+        reason.Contains("configure tun interface", StringComparison.OrdinalIgnoreCase) ||
+        reason.Contains("port not ready", StringComparison.OrdinalIgnoreCase);
 
     private void HookProcessExit(Process proc, string nodeId)
     {
@@ -1559,9 +1666,9 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
                 _pendingNetworkRecoveryAfterSleep = false;
                 if (pendingAuto)
-                    await ConnectAutoCoreAsync(null, CancellationToken.None);
+                    await ConnectAutoAsync(null, CancellationToken.None);
                 else
-                    await ConnectNodeCoreAsync(pendingNode.Id, CancellationToken.None);
+                    await ConnectNodeAsync(pendingNode.Id, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -1716,9 +1823,9 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
             _pendingNetworkRecoveryAfterSleep = false;
             if (isAuto)
-                await ConnectAutoCoreAsync(null, ct).ConfigureAwait(false);
+                await ConnectAutoAsync(null, ct).ConfigureAwait(false);
             else
-                await ConnectNodeCoreAsync(node.Id, ct).ConfigureAwait(false);
+                await ConnectNodeAsync(node.Id, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)

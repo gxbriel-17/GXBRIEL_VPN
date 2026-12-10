@@ -145,11 +145,11 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
         var eligibleIds = initialResult.RankedCandidates
             .Where(c => c.Eligibility is CandidateEligibility.Eligible or CandidateEligibility.EligibleUnknownFallback)
             .Select(c => c.NodeId).ToHashSet(StringComparer.Ordinal);
-        var promisingBatch = candidates
-            .Where(n => eligibleIds.Contains(n.Id))
-            .OrderByDescending(n => n.IsFavorite || options.FavoriteNodeIds?.Contains(n.Id) == true)
-            .ThenByDescending(n => !string.IsNullOrEmpty(n.CountryCode) && options.PreferredCountries?.Contains(n.CountryCode) == true)
-            .Take(options.FastCandidateBatchSize)
+        var candidatesById = candidates.GroupBy(n => n.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var promisingBatch = initialResult.RankedCandidates
+            .Where(entry => eligibleIds.Contains(entry.NodeId) && candidatesById.ContainsKey(entry.NodeId))
+            .Select(entry => candidatesById[entry.NodeId])
+            .Take(Math.Clamp(options.FastCandidateBatchSize, 1, 3))
             .ToList();
 
         if (promisingBatch.Count == 0)
@@ -261,20 +261,27 @@ public sealed class AutoNodeSelector : IAutoNodeSelector
 
         if (health != null)
         {
-            if (health.Status == NodeHealthStatus.Dead || health.ConsecutiveFailures >= 3)
-            {
-                return (CandidateEligibility.ExcludedDead, $"Node is Dead ({health.ConsecutiveFailures} consecutive failures).");
-            }
-
-            // Exclude nodes that explicitly failed speed/payload throughput testing with 0 Mbps
-            if (health.SpeedMbps == 0.0 && health.LastFailureReason != null && health.LastFailureReason.Contains("0 Mbps"))
-            {
-                return (CandidateEligibility.ExcludedDead, "Node failed payload throughput test (0 Mbps).");
-            }
-
             if (health.Status == NodeHealthStatus.Unsupported)
             {
                 return (CandidateEligibility.ExcludedUnsupported, "Node protocol or configuration is unsupported.");
+            }
+
+            var failedPayloadTest = health.SpeedMbps == 0.0 &&
+                health.LastFailureReason?.Contains("0 Mbps", StringComparison.OrdinalIgnoreCase) == true;
+            var isDead = health.Status == NodeHealthStatus.Dead || health.ConsecutiveFailures >= 3 || failedPayloadTest;
+            if (isDead)
+            {
+                var failureAt = health.LastFailureAt ?? health.LastTestedAt;
+                var staleAfter = options.MaxStaleFailureAge < TimeSpan.Zero ? TimeSpan.Zero : options.MaxStaleFailureAge;
+                var isStale = failureAt.HasValue && failureAt.Value <= DateTime.UtcNow - staleAfter;
+
+                if (options.ExcludeDeadFromAuto && !isStale)
+                    return (CandidateEligibility.ExcludedDead, $"Node is Dead ({health.ConsecutiveFailures} consecutive failures).");
+
+                var reason = failedPayloadTest
+                    ? "Stale 0 Mbps result will be revalidated through a real tunnel."
+                    : "Stale Dead health will be revalidated through a real tunnel.";
+                return (CandidateEligibility.EligibleUnknownFallback, reason);
             }
 
             if (options.Policy != null && health.Score < options.Policy.MinScoreRequirement && health.Status != NodeHealthStatus.Unknown)

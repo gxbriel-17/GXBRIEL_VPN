@@ -32,6 +32,7 @@ public static class ScenarioAutoConnect
         };
 
         var sw = Stopwatch.StartNew();
+        ConnectionCoordinator? coordinator = null;
 
         var vlessUri = Environment.GetEnvironmentVariable(options.NodeEnvVar);
         if (string.IsNullOrWhiteSpace(vlessUri) && string.IsNullOrWhiteSpace(options.SubscriptionUrl))
@@ -39,6 +40,15 @@ public static class ScenarioAutoConnect
             result.Status = "NOT VERIFIED";
             result.Reason = $"No live node or subscription provided. Set environment variable '{options.NodeEnvVar}' or pass '--subscription <url>'.";
             artifacts.Log($"[Scenario A] REAL_NETWORK: NOT VERIFIED ({result.Reason})");
+            sw.Stop();
+            result.DurationMs = sw.ElapsedMilliseconds;
+            return result;
+        }
+        if (string.IsNullOrWhiteSpace(vlessUri))
+        {
+            result.Status = "NOT VERIFIED";
+            result.Reason = "This scenario currently requires a single VLESS node URI; subscription values are not logged or imported by the runner.";
+            artifacts.Log("[Scenario A] REAL_NETWORK: NOT VERIFIED (a single VLESS URI was not supplied; subscription value redacted).");
             sw.Stop();
             result.DurationMs = sw.ElapsedMilliseconds;
             return result;
@@ -53,10 +63,10 @@ public static class ScenarioAutoConnect
             if (!string.IsNullOrWhiteSpace(vlessUri))
             {
                 artifacts.Log("[Scenario A] Parsing provided VLESS Reality URI...");
-                if (!VlessUriParser.TryParse(vlessUri, out targetNode, out var parseErr) || targetNode == null)
+                if (!VlessUriParser.TryParse(vlessUri, out targetNode, out _) || targetNode == null)
                 {
                     result.Status = "FAIL";
-                    result.Reason = $"Failed parsing VLESS URI: {parseErr}";
+                    result.Reason = "Failed parsing the supplied VLESS node. The URI value was omitted from diagnostics.";
                     return result;
                 }
                 targetNode.SubscriptionId = "sub_acceptance";
@@ -74,6 +84,7 @@ public static class ScenarioAutoConnect
 
                 await subRepo.SyncSubscriptionNodesAtomicAsync("sub_acceptance", new[] { targetNode }, new SubscriptionFetchResult { StatusCode = 200 });
                 artifacts.Log($"[Scenario A] Node ingested successfully: {targetNode.Remark} ({targetNode.Address}:{targetNode.Port})");
+                artifacts.Log($"[Scenario A] Parsed tuple: {targetNode.Protocol}/{targetNode.Transport}/{targetNode.Security}; excluded={targetNode.IsExcluded}; parsed={targetNode.ParsedSuccessfully}; runnable={targetNode.IsRunnableByInstalledCore}.");
             }
 
             // 2. Pre-populate health data for auto selector
@@ -94,16 +105,21 @@ public static class ScenarioAutoConnect
             var coreRegistry = new CoreRegistry();
             var xrayAdapter = new XrayCoreAdapter();
             coreRegistry.RegisterAdapter(xrayAdapter);
-            coreRegistry.RegisterDefinition(new CoreDefinition
-            {
-                Id = "xray",
-                DisplayName = "Xray Core",
-                Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.NativeUrlTest
-            });
+            coreRegistry.RegisterAdapter(new SingBoxCoreAdapter());
+            coreRegistry.RegisterAdapter(new V2FlyCoreAdapter());
 
             var compatService = new ProtocolCoreCompatibilityService(coreRegistry);
             var coreSelection = new CoreSelectionEngine(coreRegistry, compatService);
             var autoSelector = new AutoNodeSelector(compatService, coreSelection);
+            var storedNodes = await subRepo.GetAllNodesAsync();
+            var storedHealth = await healthRepo.GetAllNodeHealthAsync();
+            var storedSubscriptions = (await subRepo.GetAllSubscriptionsAsync()).ToDictionary(s => s.Id, s => s);
+            var preflight = autoSelector.SelectBestNode(storedNodes, storedHealth, storedSubscriptions,
+                new AutoSelectionOptions(), ConnectionMode.SystemProxy);
+            var rejected = string.Join("; ", preflight.RankedCandidates
+                .Where(candidate => candidate.Eligibility is not (CandidateEligibility.Eligible or CandidateEligibility.EligibleUnknownFallback))
+                .Select(candidate => $"{candidate.Eligibility}: {candidate.RejectedReason}"));
+            artifacts.Log($"[Scenario A] AUTO preflight: nodes={storedNodes.Count}; selected={preflight.SelectedNode != null}; compatibleCore={preflight.SelectedCoreId ?? "none"}; rejected={rejected}");
             var baselineChecker = new BaselineNetworkChecker();
             var systemProxyManager = new SystemProxyManager();
             var modeController = new SystemProxyModeController(systemProxyManager);
@@ -111,7 +127,7 @@ public static class ScenarioAutoConnect
 
             var pkgManager = new MockAcceptancePackageManager();
 
-            var coordinator = new ConnectionCoordinator(
+            coordinator = new ConnectionCoordinator(
                 subRepo,
                 healthRepo,
                 autoSelector,
@@ -135,7 +151,7 @@ public static class ScenarioAutoConnect
             if (!connectSuccess || coordinator.CurrentStatus.State != ConnectionState.Connected)
             {
                 result.Status = "FAIL";
-                result.Reason = $"ConnectionCoordinator failed to reach Connected state. Current state: {coordinator.CurrentStatus.State}";
+                result.Reason = $"ConnectionCoordinator failed to reach Connected state. Current state: {coordinator.CurrentStatus.State}. Details: {RedactSensitiveDiagnostic(coordinator.CurrentStatus.StatusDetails ?? string.Empty)}";
                 artifacts.Log($"[Scenario A] {result.Reason}");
                 return result;
             }
@@ -202,11 +218,25 @@ public static class ScenarioAutoConnect
         catch (Exception ex)
         {
             result.Status = "FAIL";
-            result.Reason = $"Exception during Scenario A execution: {ex.Message}";
-            artifacts.Log($"[Scenario A] ERROR: {ex}");
+            result.Reason = $"Exception during Scenario A execution ({ex.GetType().Name}); sensitive inputs are omitted.";
+            artifacts.Log($"[Scenario A] ERROR: {ex.GetType().Name}; details redacted.");
         }
         finally
         {
+            if (coordinator != null)
+            {
+                try
+                {
+                    try { await coordinator.DisconnectAsync(); }
+                    finally { await coordinator.DisposeAsync(); }
+                }
+                catch (Exception cleanupError)
+                {
+                    result.Status = "FAIL";
+                    result.Reason = $"Could not cleanly restore the VPN after the real-network scenario ({cleanupError.GetType().Name}).";
+                    artifacts.Log($"[Scenario A] CRITICAL CLEANUP ERROR: {cleanupError.GetType().Name}; details redacted.");
+                }
+            }
             sw.Stop();
             result.DurationMs = sw.ElapsedMilliseconds;
         }
@@ -214,9 +244,22 @@ public static class ScenarioAutoConnect
         return result;
     }
 
+    private static string RedactSensitiveDiagnostic(string value)
+    {
+        var redacted = System.Text.RegularExpressions.Regex.Replace(value,
+            @"(?i)(?:vless|vmess|trojan|ss|hysteria2|tuic)://[^\s'\""<>]+", "[node URI redacted]");
+        redacted = System.Text.RegularExpressions.Regex.Replace(redacted,
+            @"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b", "[credential redacted]");
+        redacted = System.Text.RegularExpressions.Regex.Replace(redacted,
+            @"(?i)(password|passwd|secret|token|uuid)\s*[:=]\s*[^\s,;]+", "$1=[redacted]");
+        return redacted;
+    }
+
     private sealed class MockAcceptancePackageManager : ICorePackageManager
     {
-        public string RuntimeCoresDirectory => Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..", "..", "runtime", "cores"));
+        public string RuntimeCoresDirectory => Environment.GetEnvironmentVariable("GXBRIEL_ACCEPTANCE_CORE_DIR") is { Length: > 0 } configuredDirectory
+            ? Path.GetFullPath(configuredDirectory)
+            : Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..", "..", "runtime", "cores"));
         public Task InitializeAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task<IReadOnlyList<CorePackageMetadata>> GetAllPackageMetadataAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<CorePackageMetadata>>(Array.Empty<CorePackageMetadata>());
         public Task<CorePackageMetadata?> GetPackageMetadataAsync(string coreId, CancellationToken ct = default) => Task.FromResult<CorePackageMetadata?>(null);
@@ -233,8 +276,32 @@ public static class ScenarioAutoConnect
         public Task<bool> VerifyInstallationAsync(string coreId, CancellationToken ct = default) => Task.FromResult(true);
         public string? GetCoreExecutablePath(string coreId)
         {
-            var p = Path.Combine(RuntimeCoresDirectory, coreId, $"{coreId}.exe");
-            return File.Exists(p) ? p : null;
+            var coreDirectory = Path.Combine(RuntimeCoresDirectory, coreId);
+            var legacyPath = Path.Combine(coreDirectory, $"{coreId}.exe");
+            if (File.Exists(legacyPath)) return legacyPath;
+
+            var metadataPath = Path.Combine(coreDirectory, "current.json");
+            if (File.Exists(metadataPath))
+            {
+                try
+                {
+                    using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(metadataPath));
+                    var root = document.RootElement;
+                    if (root.TryGetProperty("CurrentVersion", out var versionElement) && versionElement.GetString() is { Length: > 0 } version)
+                    {
+                        var versionedPath = Path.Combine(coreDirectory, "versions", version, $"{coreId}.exe");
+                        if (File.Exists(versionedPath)) return versionedPath;
+                    }
+                    if (root.TryGetProperty("CurrentExecutablePath", out var executableElement) && executableElement.GetString() is { Length: > 0 } executablePath && File.Exists(executablePath))
+                        return executablePath;
+                }
+                catch
+                {
+                    // A malformed package pointer is treated as an unavailable core; URI and metadata are never logged.
+                }
+            }
+
+            return null;
         }
         public bool IsCoreInstalled(string coreId) => File.Exists(GetCoreExecutablePath(coreId));
     }
