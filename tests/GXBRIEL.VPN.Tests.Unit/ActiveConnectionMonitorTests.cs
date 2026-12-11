@@ -47,6 +47,30 @@ public sealed class ActiveConnectionMonitorTests
     }
 
     [Fact]
+    public async Task DetailedProbePreservesProxyFailureCauseForConnectionDiagnostics()
+    {
+        await using var monitor = Create((_, _) => Task.FromException<HttpResponseMessage>(
+            new HttpRequestException("request failed", new InvalidOperationException("connection refused"))));
+
+        var result = await monitor.ProbeCurrentConnectionDetailedAsync(12345, 2);
+
+        Assert.False(result.IsConnected);
+        Assert.Contains("connection refused", result.FailureReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DetailedProbeReportsTheFallbackThatRejectedTheTunnel()
+    {
+        await using var monitor = Create((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)));
+
+        var result = await monitor.ProbeCurrentConnectionDetailedAsync(12345, 2);
+
+        Assert.False(result.IsConnected);
+        Assert.Contains("HttpUnexpectedStatus", result.FailureReason, StringComparison.Ordinal);
+        Assert.Contains("403", result.FailureReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task PrimaryTimeoutLeavesTimeForFallbackWithinOneSharedBudget()
     {
         var calls = 0;

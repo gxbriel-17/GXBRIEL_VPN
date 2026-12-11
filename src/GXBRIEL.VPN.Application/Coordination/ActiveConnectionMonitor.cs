@@ -64,6 +64,12 @@ public sealed class ActiveConnectionMonitor : IActiveConnectionMonitor
     }
 
     public async Task<bool> ProbeCurrentConnectionAsync(int localHttpPort, int timeoutSeconds, bool raiseEvents = true, CancellationToken ct = default)
+        => (await ProbeConnectionCoreAsync(localHttpPort, timeoutSeconds, raiseEvents, ct).ConfigureAwait(false)).IsConnected;
+
+    public Task<ConnectionProbeResult> ProbeCurrentConnectionDetailedAsync(int localHttpPort, int timeoutSeconds, CancellationToken ct = default)
+        => ProbeConnectionCoreAsync(localHttpPort, timeoutSeconds, raiseEvents: false, ct);
+
+    private async Task<ConnectionProbeResult> ProbeConnectionCoreAsync(int localHttpPort, int timeoutSeconds, bool raiseEvents, CancellationToken ct)
     {
         var generation = Volatile.Read(ref _generation);
         using var client = new HttpClient(_handlerFactory(localHttpPort)) { Timeout = Timeout.InfiniteTimeSpan };
@@ -86,7 +92,7 @@ public sealed class ActiveConnectionMonitor : IActiveConnectionMonitor
                 {
                     if (ShouldPublish(raiseEvents, generation, localHttpPort, ct))
                         LatencySampled?.Invoke((int)Math.Max(1, sw.ElapsedMilliseconds));
-                    return true;
+                    return ConnectionProbeResult.ConnectedIn((int)Math.Max(1, sw.ElapsedMilliseconds));
                 }
                 failure = ProbeFailureType.HttpUnexpectedStatus;
                 error = $"HTTP {(int)response.StatusCode}; expected {target.ExpectedStatusCode}.";
@@ -100,12 +106,20 @@ public sealed class ActiveConnectionMonitor : IActiveConnectionMonitor
             catch (HttpRequestException ex)
             {
                 failure = ProbeFailureType.ProxyConnectTimeout;
-                error = $"Proxy verification failed: {ex.Message}";
+                error = $"Proxy verification failed ({ex.GetType().Name}): {SafeExceptionMessage(ex)}";
             }
         }
         ct.ThrowIfCancellationRequested();
         if (ShouldPublish(raiseEvents, generation, localHttpPort, ct)) FailureDetected?.Invoke(failure, error);
-        return false;
+        return ConnectionProbeResult.Failed($"{failure}: {error}");
+    }
+
+    private static string SafeExceptionMessage(HttpRequestException exception)
+    {
+        var message = exception.InnerException?.Message ?? exception.Message;
+        message = System.Text.RegularExpressions.Regex.Replace(message,
+            @"(?i)(?:vless|vmess|trojan|ss|hysteria2|tuic)://[^\s'\""<>]+", "[node URI redacted]");
+        return message.Length <= 240 ? message : message[..240];
     }
 
     private bool ShouldPublish(bool raiseEvents, int generation, int port, CancellationToken ct) =>

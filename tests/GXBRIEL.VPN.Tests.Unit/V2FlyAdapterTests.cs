@@ -37,6 +37,25 @@ public sealed class V2FlyAdapterTests
     }
 
     [Fact]
+    public async Task GeneratesPlainVlessConfigSupportedByV2Fly()
+    {
+        var node = new ProxyNode
+        {
+            Protocol = ProxyProtocol.Vless,
+            Transport = TransportType.Tcp,
+            Security = SecurityType.None,
+            UserId = "b7449c23-7740-4286-905e-518f8e4e6f43",
+            Address = "example.invalid",
+            Port = 443
+        };
+
+        Assert.True(_adapter.Supports(node));
+        var json = JsonNode.Parse(await _adapter.GenerateClientConfigJsonAsync(node, 19080, 19081))!;
+
+        Assert.Equal("vless", json["outbounds"]![0]!["protocol"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task BatchInboundsRemainIsolatedAndUseSocks()
     {
         var node = new ProxyNode { Protocol = ProxyProtocol.Vless, Address = "192.0.2.1", Port = 443,

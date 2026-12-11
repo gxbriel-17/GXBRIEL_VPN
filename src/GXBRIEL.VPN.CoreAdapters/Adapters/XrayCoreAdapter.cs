@@ -46,7 +46,11 @@ public sealed class XrayCoreAdapter : ICoreAdapter
     {
         // Xray 26.11 removed its legacy QUIC stream transport. VLESS without TLS is
         // also rejected for public endpoints; sing-box remains the compatible adapter.
-        if (transport == TransportType.Quic || protocol == ProxyProtocol.Vless && security == SecurityType.None)
+        // This adapter also supplies shared JSON generation for V2Fly, whose v4 core
+        // still supports plain VLESS and legacy KCP. Keep Xray-only restrictions scoped
+        // to the Xray definition instead of silently applying them to every derived core.
+        if (string.Equals(_definition.Id, "xray", StringComparison.OrdinalIgnoreCase) &&
+            (transport == TransportType.Quic || protocol == ProxyProtocol.Vless && security == SecurityType.None))
             return false;
 
         return _definition.Supports(protocol, transport, security);

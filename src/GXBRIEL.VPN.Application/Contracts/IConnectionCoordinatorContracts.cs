@@ -82,6 +82,18 @@ public interface IActiveConnectionMonitor : IAsyncDisposable, IDisposable
     void StartMonitoring(int localHttpPort, FailoverOptions options);
     void StopMonitoring();
     Task<bool> ProbeCurrentConnectionAsync(int localHttpPort, int timeoutSeconds, bool raiseEvents = true, CancellationToken ct = default);
+    async Task<ConnectionProbeResult> ProbeCurrentConnectionDetailedAsync(int localHttpPort, int timeoutSeconds, CancellationToken ct = default)
+    {
+        var connected = await ProbeCurrentConnectionAsync(localHttpPort, timeoutSeconds, raiseEvents: false, ct);
+        return connected ? ConnectionProbeResult.Connected : ConnectionProbeResult.Failed("HTTPS verification through the proxy failed.");
+    }
+}
+
+public sealed record ConnectionProbeResult(bool IsConnected, string? FailureReason = null, int LatencyMs = 0)
+{
+    public static ConnectionProbeResult Connected { get; } = new(true);
+    public static ConnectionProbeResult ConnectedIn(int latencyMs) => new(true, null, latencyMs);
+    public static ConnectionProbeResult Failed(string reason) => new(false, reason);
 }
 
 public interface IConnectionCoordinator : IAsyncDisposable, IDisposable

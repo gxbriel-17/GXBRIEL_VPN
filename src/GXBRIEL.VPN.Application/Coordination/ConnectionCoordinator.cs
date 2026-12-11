@@ -252,6 +252,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
     private async Task<bool> ConnectAutoCoreAsync(AutoSelectionOptions? autoOptions, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        string? lastCandidateFailure = null;
         IsAutoMode = true;
         if (autoOptions != null)
         {
@@ -329,6 +330,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
                         preferredCoreIdsByNode: coreIdsByNode))
                     return true;
 
+                lastCandidateFailure = CurrentStatus.StatusDetails;
                 ct.ThrowIfCancellationRequested();
                 allHealth = await _healthRepo.GetAllNodeHealthAsync(ct);
                 selection = _nodeSelector.SelectBestNode(allNodes, allHealth, allSubs, _autoOptions, _modeController.Mode, _nodeCooldowns);
@@ -337,7 +339,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
         if (!selection.IsSuccess || selection.SelectedNode == null)
         {
-            TransitionState(ConnectionState.Error, $"Auto selection failed: {selection.Reason}");
+            var failureDetails = string.IsNullOrWhiteSpace(lastCandidateFailure)
+                ? selection.Reason
+                : $"{lastCandidateFailure} AUTO не нашёл других кандидатов: {selection.Reason}";
+            TransitionState(ConnectionState.Error, $"Auto selection failed: {failureDetails}");
             return false;
         }
 
@@ -1124,10 +1129,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
                 // Real HTTPS Verification through candidate proxy (do not raise monitor events for candidates)
                 TransitionState(ConnectionState.Connecting, $"Проверка туннеля через {node.DisplayName}...");
-                var verified = await _connectionMonitor.ProbeCurrentConnectionAsync(httpPort, _failoverOptions.CandidateVerificationTimeoutSeconds, raiseEvents: false, ct);
-                if (!verified)
+                var verification = await _connectionMonitor.ProbeCurrentConnectionDetailedAsync(httpPort,
+                    _failoverOptions.CandidateVerificationTimeoutSeconds, ct);
+                if (!verification.IsConnected)
                 {
-                    return (false, proc, jobObject, tempDir, httpPort, socksPort, coreDef.Id, "HTTPS probe through proxy failed.");
+                    return (false, proc, jobObject, tempDir, httpPort, socksPort, coreDef.Id,
+                        verification.FailureReason ?? "HTTPS probe through proxy failed.");
                 }
             }
 

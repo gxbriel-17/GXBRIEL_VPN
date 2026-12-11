@@ -160,7 +160,11 @@ public static class ScenarioAutoConnect
             artifacts.Log($"[Scenario A] Active Connection established on local HTTP port {activePort}");
 
             // 5. Execute Real HTTPS request through proxy
-            artifacts.Log($"[Scenario A] Sending HTTPS request to https://cp.cloudflare.com/generate_204 through 127.0.0.1:{activePort}...");
+            var verificationTargets = new[]
+            {
+                "https://cp.cloudflare.com/generate_204",
+                "https://www.google.com/generate_204"
+            };
             using var handler = new SocketsHttpHandler
             {
                 Proxy = new WebProxy($"http://127.0.0.1:{activePort}"),
@@ -169,14 +173,44 @@ public static class ScenarioAutoConnect
             };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
 
+            HttpResponseMessage? response = null;
+            string? verifiedTarget = null;
+            string lastFailureType = "NoSuccessfulResponse";
             var reqSw = Stopwatch.StartNew();
-            using var response = await client.GetAsync("https://cp.cloudflare.com/generate_204");
+            foreach (var target in verificationTargets)
+            {
+                try
+                {
+                    var candidateResponse = await client.GetAsync(target);
+                    if (candidateResponse.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.OK)
+                    {
+                        response = candidateResponse;
+                        verifiedTarget = target;
+                        break;
+                    }
+
+                    lastFailureType = $"HttpStatus{(int)candidateResponse.StatusCode}";
+                    candidateResponse.Dispose();
+                }
+                catch (HttpRequestException ex)
+                {
+                    lastFailureType = ex.GetType().Name;
+                }
+            }
             reqSw.Stop();
 
-            artifacts.Log($"[Scenario A] HTTP Response: {response.StatusCode} in {reqSw.ElapsedMilliseconds} ms");
-
-            if (response.StatusCode == HttpStatusCode.NoContent || response.StatusCode == HttpStatusCode.OK)
+            if (response == null)
             {
+                result.Status = "FAIL";
+                result.Reason = $"No HTTPS verification target succeeded through the proxy ({lastFailureType}).";
+                artifacts.Log($"[Scenario A] {result.Reason}");
+                return result;
+            }
+
+            using (response)
+            {
+                artifacts.Log($"[Scenario A] HTTP Response: {response.StatusCode} in {reqSw.ElapsedMilliseconds} ms");
+
                 result.Status = "PASS";
                 result.Reason = "AUTO selection chose node, core launched, real HTTPS request returned 200/204 through proxy.";
 
@@ -199,15 +233,10 @@ public static class ScenarioAutoConnect
                 result.Evidence["Score"] = health.Score;
                 result.Evidence["Confidence"] = health.Confidence;
                 result.Evidence["LocalHttpPort"] = activePort;
-                result.Evidence["HttpTarget"] = "https://cp.cloudflare.com/generate_204";
+                result.Evidence["HttpTarget"] = verifiedTarget!;
                 result.Evidence["HttpStatusCode"] = (int)response.StatusCode;
                 result.Evidence["LatencyMs"] = reqSw.ElapsedMilliseconds;
                 if (proxyEgressIp != null) result.Evidence["ProxyExitIp"] = proxyEgressIp;
-            }
-            else
-            {
-                result.Status = "FAIL";
-                result.Reason = $"HTTP request through proxy returned unexpected status: {response.StatusCode}";
             }
 
             // 6. Clean Disconnect
