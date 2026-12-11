@@ -26,6 +26,8 @@ public sealed class ProxyUriParserRegistry : IProxyUriParserRegistry
         registry.Register(new TrojanUriParser());
         registry.Register(new ShadowsocksUriParser());
         registry.Register(new Hysteria2UriParser());
+        registry.Register(new HysteriaUriParser());
+        registry.Register(new NaiveUriParser());
         registry.Register(new TuicUriParser());
         return registry;
     }

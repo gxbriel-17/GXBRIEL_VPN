@@ -187,6 +187,42 @@ public class ProxyUriParserTests
     }
 
     [Fact]
+    public void HysteriaLegacyParser_DoesNotMisclassifyV1AsHysteria2()
+    {
+        const string uri = "hysteria://example.com:443?protocol=udp&auth=secret&peer=cdn.example.com&upmbps=20&downmbps=80&alpn=hysteria&obfs=xplus&obfsParam=mask#Legacy";
+
+        var parsed = ProxyUriParserRegistry.Default.TryParse(uri, out var node, out var error);
+
+        parsed.Should().BeTrue(because: error);
+        node.Should().NotBeNull();
+        node!.Protocol.Should().Be(ProxyProtocol.Hysteria);
+        node.Transport.Should().Be(TransportType.Quic);
+        node.Password.Should().Be("secret");
+        node.Sni.Should().Be("cdn.example.com");
+        node.UpMbps.Should().Be(20);
+        node.DownMbps.Should().Be(80);
+        node.ObfsType.Should().Be("xplus");
+        node.ObfsPassword.Should().Be("mask");
+        node.IsRunnableByInstalledCore.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("naive+https://user:pass@example.com:443#Naive", TransportType.Tcp)]
+    [InlineData("naive+quic://user:pass@example.com:443#Naive-QUIC", TransportType.Quic)]
+    public void NaiveParser_MapsCredentialsAndTransport(string uri, TransportType transport)
+    {
+        var parsed = ProxyUriParserRegistry.Default.TryParse(uri, out var node, out var error);
+
+        parsed.Should().BeTrue(because: error);
+        node.Should().NotBeNull();
+        node!.Protocol.Should().Be(ProxyProtocol.Naive);
+        node.Transport.Should().Be(transport);
+        node.UserId.Should().Be("user");
+        node.Password.Should().Be("pass");
+        node.Security.Should().Be(SecurityType.Tls);
+    }
+
+    [Fact]
     public void Fingerprint_TuicDifferentPasswordSameUuid_ProducesDifferentFingerprints()
     {
         const string uri1 = "tuic://my-uuid:secret1@example.com:8443?congestion_control=bbr#Node1";

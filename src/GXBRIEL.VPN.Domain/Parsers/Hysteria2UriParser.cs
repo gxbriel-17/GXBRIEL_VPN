@@ -14,8 +14,7 @@ public sealed class Hysteria2UriParser : IProxyUriParser
         if (string.IsNullOrWhiteSpace(rawUri)) return false;
         var trimmed = rawUri.Trim().TrimStart('\uFEFF');
         return trimmed.StartsWith("hy2://", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("hysteria2://", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("hysteria://", StringComparison.OrdinalIgnoreCase);
+               trimmed.StartsWith("hysteria2://", StringComparison.OrdinalIgnoreCase);
     }
 
     bool IProxyUriParser.TryParse(string rawUri, out ProxyNode? node, out string? errorMessage)
@@ -37,11 +36,10 @@ public sealed class Hysteria2UriParser : IProxyUriParser
         var trimmed = rawUri.Trim().TrimStart('\uFEFF');
         var isHy2 = trimmed.StartsWith("hy2://", StringComparison.OrdinalIgnoreCase);
         var isHysteria2 = trimmed.StartsWith("hysteria2://", StringComparison.OrdinalIgnoreCase);
-        var isHysteria = trimmed.StartsWith("hysteria://", StringComparison.OrdinalIgnoreCase);
 
-        if (!isHy2 && !isHysteria2 && !isHysteria)
+        if (!isHy2 && !isHysteria2)
         {
-            errorMessage = "URI must start with hy2://, hysteria2:// or hysteria:// protocol scheme.";
+            errorMessage = "URI must start with hy2:// or hysteria2:// protocol scheme.";
             return false;
         }
 
@@ -59,9 +57,7 @@ public sealed class Hysteria2UriParser : IProxyUriParser
             // Normalize to standard uri schema for System.Uri parsing if necessary
             var parseUriString = workingUri.StartsWith("hysteria2://", StringComparison.OrdinalIgnoreCase)
                 ? "hy2://" + workingUri["hysteria2://".Length..]
-                : (workingUri.StartsWith("hysteria://", StringComparison.OrdinalIgnoreCase)
-                    ? "hy2://" + workingUri["hysteria://".Length..]
-                    : workingUri);
+                : workingUri;
 
             var uri = new Uri(parseUriString);
 
