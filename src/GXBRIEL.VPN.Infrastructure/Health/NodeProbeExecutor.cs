@@ -627,7 +627,37 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         var compatibleDefs = _compatibilityService.GetCompatibleDefinitions(node);
         if (compatibleDefs.Count == 0) return emptyResult;
 
-        var selected = GetRunnableCoreCandidates(node, compatibleDefs).FirstOrDefault();
+        var runnable = GetRunnableCoreCandidates(node, compatibleDefs);
+        if (runnable.Count == 0) return emptyResult with { RawSource = "NoCompatibleCore" };
+
+        // Bound alternate-core trials independently of the payload measurement window.
+        SpeedMeasurementDetails? last = null;
+        using var overall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        overall.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds * 3 + 12, 15, 75)));
+        foreach (var candidate in runnable.Take(2))
+        {
+            try
+            {
+                last = await MeasureSpeedWithCoreAsync(node, speedTestUrl, timeoutSeconds,
+                    candidate.Definition.Id, overall.Token);
+                if (last.CalculatedMbps > 0) return last;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && overall.IsCancellationRequested)
+            {
+                return emptyResult with { RawSource = "Timeout" };
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        return last ?? emptyResult;
+    }
+
+    private async Task<SpeedMeasurementDetails> MeasureSpeedWithCoreAsync(
+        ProxyNode node, string speedTestUrl, int timeoutSeconds, string coreId, CancellationToken ct)
+    {
+        var timestampUtc = DateTime.UtcNow;
+        var emptyResult = new SpeedMeasurementDetails(0, 0, 0, 0, 0, timestampUtc, "UnsupportedProtocol");
+        var selected = GetRunnableCoreCandidates(node, _compatibilityService.GetCompatibleDefinitions(node))
+            .FirstOrDefault(candidate => string.Equals(candidate.Definition.Id, coreId, StringComparison.OrdinalIgnoreCase));
         if (selected.Definition == null || selected.Adapter == null || string.IsNullOrWhiteSpace(selected.BinaryPath))
             return emptyResult with { RawSource = "NoCompatibleCore" };
 
@@ -660,8 +690,8 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 Arguments = string.Format(coreDef.LaunchArgumentsTemplate ?? "run -c {0}", $"\"{configPath}\""),
                 WorkingDirectory = testSessionDir,
                 UseShellExecute = false,
-                RedirectStandardOutput = false,
-                RedirectStandardError = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 CreateNoWindow = true
             };
 
@@ -674,7 +704,12 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             }
 
             coreProc = new Process { StartInfo = startInfo };
+            // Drain both streams without retaining or exposing sensitive configuration logs.
+            coreProc.OutputDataReceived += (_, _) => { };
+            coreProc.ErrorDataReceived += (_, _) => { };
             coreProc.Start();
+            coreProc.BeginOutputReadLine();
+            coreProc.BeginErrorReadLine();
 
             if (OperatingSystem.IsWindows() && jobObject != null)
             {

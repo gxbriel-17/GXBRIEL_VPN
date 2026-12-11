@@ -814,6 +814,14 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
                 _logger?.LogWarning("Core {CoreId} failed connection preparation for node {NodeId}; trying the next compatible installed core.",
                     coreCandidate.Definition.Id, candidate.Id);
+
+                // Each unsuccessful attempt owns its own process, job, directory and ports.
+                // Release them before another core overwrites the resource references.
+                CleanupCandidateResources(newProc, newJob, newDir, httpPort, socksPort);
+                newProc = null;
+                newJob = null;
+                newDir = null;
+                httpPort = socksPort = 0;
             }
 
             if (ok && newProc != null && isFailover && !string.IsNullOrWhiteSpace(_autoOptions.RequiredCountryCode) &&
