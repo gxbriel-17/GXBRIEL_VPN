@@ -19,8 +19,10 @@ public static class ScenarioCoreDownloads
             var registry = new CoreRegistry();
             var v2fly = new V2FlyCoreAdapter();
             var mihomo = new MihomoCoreAdapter();
+            var singBox = new SingBoxCoreAdapter(registry.GetDefinition("sing-box"));
             registry.RegisterAdapter(v2fly);
             registry.RegisterAdapter(mihomo);
+            registry.RegisterAdapter(singBox);
             using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
             var manager = new CorePackageManager(Path.Combine(artifacts.OutputDirectory, "cores"), registry,
                 new GitHubReleaseProvider(http), new CoreAssetResolver(), http);
@@ -87,14 +89,40 @@ public static class ScenarioCoreDownloads
             if (!tunCheck.IsValid) throw new InvalidOperationException($"Mihomo TUN config: {tunCheck.Output}");
             mihomoConfigs++;
 
+            installed = await manager.InstallOrUpdateAsync("sing-box", ct: deadline.Token);
+            var singBoxMetadata = await manager.GetPackageMetadataAsync("sing-box", deadline.Token);
+            if (!installed) throw new InvalidOperationException(singBoxMetadata?.Events.LastOrDefault()?.Message ?? "sing-box installation failed.");
+            var singBoxBinary = manager.GetCoreExecutablePath("sing-box")!;
+            var singBoxNodes = new[]
+            {
+                new ProxyNode { Protocol = ProxyProtocol.Hysteria, Security = SecurityType.Tls, Transport = TransportType.Quic,
+                    Address = "192.0.2.1", Port = 443, Password = "acceptance-only-password", Sni = "example.com", UpMbps = 10, DownMbps = 50 },
+                new ProxyNode { Protocol = ProxyProtocol.Naive, Security = SecurityType.Tls, Transport = TransportType.Tcp,
+                    Address = "192.0.2.1", Port = 443, UserId = "acceptance-user", Password = "acceptance-only-password", Sni = "example.com" },
+                new ProxyNode { Protocol = ProxyProtocol.Naive, Security = SecurityType.Tls, Transport = TransportType.Quic,
+                    Address = "192.0.2.1", Port = 443, UserId = "acceptance-user", Password = "acceptance-only-password", Sni = "example.com" }
+            };
+            var singBoxConfigs = 0;
+            foreach (var node in singBoxNodes)
+            {
+                var path = Path.Combine(artifacts.OutputDirectory, $"sing-box-{node.Protocol}-{node.Transport}-config.json");
+                await File.WriteAllTextAsync(path, await singBox.GenerateClientConfigJsonAsync(node, 19080, 19081, deadline.Token), deadline.Token);
+                var check = await singBox.ValidateConfigAsync(singBoxBinary, path, deadline.Token);
+                if (!check.IsValid) throw new InvalidOperationException($"sing-box {node.Protocol}/{node.Transport}: {check.Output}");
+                singBoxConfigs++;
+            }
+
             result.Status = "PASS";
-            result.Reason = "Official V2Fly and Mihomo downloads, archive SHA-256, version command, generated config validation and promotion verified.";
+            result.Reason = "Official V2Fly, Mihomo, and sing-box downloads, archive SHA-256, version command, generated config validation and promotion verified.";
             result.Evidence["V2FlyVersion"] = v2flyMetadata!.CurrentVersion!;
             result.Evidence["V2FlyExecutableSha256"] = v2flyMetadata.CurrentExecutableSha256!;
             result.Evidence["V2FlyValidatedConfigs"] = v2flyConfigs;
             result.Evidence["MihomoVersion"] = mihomoMetadata!.CurrentVersion!;
             result.Evidence["MihomoExecutableSha256"] = mihomoMetadata.CurrentExecutableSha256!;
             result.Evidence["MihomoValidatedConfigs"] = mihomoConfigs;
+            result.Evidence["SingBoxVersion"] = singBoxMetadata!.CurrentVersion!;
+            result.Evidence["SingBoxExecutableSha256"] = singBoxMetadata.CurrentExecutableSha256!;
+            result.Evidence["SingBoxValidatedConfigs"] = singBoxConfigs;
         }
         catch (Exception error)
         {

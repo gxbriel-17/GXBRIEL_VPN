@@ -17,8 +17,10 @@ public static class SingBoxOutboundBuilder
                 ProxyProtocol.Vmess => "vmess",
                 ProxyProtocol.Trojan => "trojan",
                 ProxyProtocol.Shadowsocks => "shadowsocks",
+                ProxyProtocol.Hysteria => "hysteria",
                 ProxyProtocol.Hysteria2 => "hysteria2",
                 ProxyProtocol.Tuic => "tuic",
+                ProxyProtocol.Naive => "naive",
                 ProxyProtocol.Socks => "socks",
                 ProxyProtocol.Http => "http",
                 ProxyProtocol.Wireguard => "wireguard",
@@ -65,6 +67,20 @@ public static class SingBoxOutboundBuilder
                         ["password"] = node.ObfsPassword
                     };
                 }
+                break;
+
+            case ProxyProtocol.Hysteria:
+                outbound["auth_str"] = node.Password ?? node.UserId ?? string.Empty;
+                outbound["up_mbps"] = node.UpMbps is > 0 ? node.UpMbps.Value : 10;
+                outbound["down_mbps"] = node.DownMbps is > 0 ? node.DownMbps.Value : 50;
+                if (!string.IsNullOrWhiteSpace(node.ObfsPassword))
+                    outbound["obfs"] = node.ObfsPassword;
+                break;
+
+            case ProxyProtocol.Naive:
+                if (!string.IsNullOrWhiteSpace(node.UserId)) outbound["username"] = node.UserId;
+                if (!string.IsNullOrWhiteSpace(node.Password)) outbound["password"] = node.Password;
+                outbound["quic"] = node.Transport == TransportType.Quic;
                 break;
 
             case ProxyProtocol.Tuic:
@@ -160,7 +176,7 @@ public static class SingBoxOutboundBuilder
             };
         }
 
-        if (node.Security == SecurityType.Tls || (node.Security == SecurityType.Reality && string.IsNullOrWhiteSpace(node.PublicKey)) || node.Protocol is ProxyProtocol.Hysteria2 or ProxyProtocol.Tuic or ProxyProtocol.Trojan)
+        if (node.Security == SecurityType.Tls || (node.Security == SecurityType.Reality && string.IsNullOrWhiteSpace(node.PublicKey)) || node.Protocol is ProxyProtocol.Hysteria or ProxyProtocol.Hysteria2 or ProxyProtocol.Tuic or ProxyProtocol.Trojan or ProxyProtocol.Naive)
         {
             var isInsecure = node.Insecure || (node.SourceUri != null && (node.SourceUri.Contains("insecure=1", StringComparison.OrdinalIgnoreCase) || node.SourceUri.Contains("allowInsecure=1", StringComparison.OrdinalIgnoreCase)));
             var tls = new JsonObject

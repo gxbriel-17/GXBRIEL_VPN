@@ -33,7 +33,7 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
                            CoreCapabilities.VlessReality | CoreCapabilities.Hysteria2 | CoreCapabilities.Tuic |
                            CoreCapabilities.Wireguard | CoreCapabilities.ClashApi | CoreCapabilities.Multiprotocol |
                            CoreCapabilities.InsecureTls,
-            SupportedProtocols = [ProxyProtocol.Vless, ProxyProtocol.Vmess, ProxyProtocol.Trojan, ProxyProtocol.Shadowsocks, ProxyProtocol.Hysteria2, ProxyProtocol.Tuic, ProxyProtocol.Wireguard, ProxyProtocol.Socks, ProxyProtocol.Http, ProxyProtocol.Naive],
+            SupportedProtocols = [ProxyProtocol.Vless, ProxyProtocol.Vmess, ProxyProtocol.Trojan, ProxyProtocol.Shadowsocks, ProxyProtocol.Hysteria, ProxyProtocol.Hysteria2, ProxyProtocol.Tuic, ProxyProtocol.Wireguard, ProxyProtocol.Socks, ProxyProtocol.Http, ProxyProtocol.Naive],
             SupportedTransports = [TransportType.Tcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Quic, TransportType.Xhttp, TransportType.Kcp],
             SupportedSecurities = [SecurityType.None, SecurityType.Tls, SecurityType.Reality],
             ConfigFormat = ConfigFormat.Json,
@@ -51,8 +51,9 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
 
         return protocol switch
         {
-            ProxyProtocol.Hysteria2 or ProxyProtocol.Tuic => transport is TransportType.Quic,
-            ProxyProtocol.Naive or ProxyProtocol.Socks or ProxyProtocol.Http or ProxyProtocol.Wireguard => transport is TransportType.Tcp,
+            ProxyProtocol.Hysteria or ProxyProtocol.Hysteria2 or ProxyProtocol.Tuic => transport is TransportType.Quic && security is SecurityType.Tls,
+            ProxyProtocol.Naive => transport is TransportType.Tcp or TransportType.Quic && security is SecurityType.Tls,
+            ProxyProtocol.Socks or ProxyProtocol.Http or ProxyProtocol.Wireguard => transport is TransportType.Tcp,
             ProxyProtocol.Vless or ProxyProtocol.Vmess or ProxyProtocol.Trojan =>
                 transport is TransportType.Tcp or TransportType.Ws or TransportType.Grpc or TransportType.HttpUpgrade,
             ProxyProtocol.Shadowsocks => transport is TransportType.Tcp,
