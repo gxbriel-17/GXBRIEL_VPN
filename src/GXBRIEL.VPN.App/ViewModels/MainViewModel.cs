@@ -5086,39 +5086,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                         {
 
-                            n.Speed = "0.0 МБ/с";
-
-                            n.SpeedVal = 0.0;
-
-                            n.Status = "Недоступен";
-
-                            n.QualityStatus = "Проблема";
-
-                            n.FailureReason = "Скорость 0 Mbps (нет передачи данных)";
-
-                            probeResults[n.Id] = new NodeProbeResult
-
-                            {
-
-                                NodeId = n.Id,
-
-                                IsSuccess = false,
-
-                                LevelReached = ProbeLevel.HttpThroughProxy,
-
-                                FailureType = ProbeFailureType.HttpTimeout,
-
-                                ErrorMessage = "Скорость 0 Mbps (нет передачи данных)",
-
-                                ResultStatus = NodeHealthStatus.Dead,
-
-                                EndpointLatencyMs = n.LatencyVal,
-
-                                HttpLatencyMs = n.LatencyVal,
-
-                                TotalLatencyMs = n.LatencyVal
-
-                            };
+                            // A failed throughput test cannot invalidate the successful RealPing.
+                            n.Speed = "Ошибка теста";
 
                         }
 
@@ -5851,15 +5820,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             {
 
-                node.Speed = "0.0 МБ/с";
-
-                node.SpeedVal = 0.0;
-
-                node.Status = "Недоступен";
-
-                node.QualityStatus = "Проблема";
-
-                node.FailureReason = "Скорость 0 Mbps (нет передачи данных)";
+                node.Speed = "Ошибка теста";
 
             }
 
@@ -5895,15 +5856,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         {
 
-            node.Speed = "0.0 МБ/с";
-
-            node.SpeedVal = 0.0;
-
-            node.Status = "Недоступен";
-
-            node.QualityStatus = "Проблема";
-
-            node.FailureReason = "Скорость 0 Mbps: " + ex2.Message;
+            node.Speed = "Ошибка теста";
 
             StatusMessage = "Ошибка теста скорости: " + ex2.Message;
 
@@ -6159,6 +6112,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     {
 
+        // The measurement API does not distinguish an unavailable speed target
+        // from a failed tunnel. Persist positive measurements only.
+        if (!double.IsFinite(speedMbps) || speedMbps <= 0.0) return;
+
         try
 
         {
@@ -6196,28 +6153,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 }
 
                 await _healthRepo.SaveNodeHealthAsync(nodeHealth);
-
-            }
-
-            else
-
-            {
-
-                nodeHealth.SpeedMbps = 0.0;
-
-                nodeHealth.Status = NodeHealthStatus.Dead;
-
-                nodeHealth.LastFailureAt = DateTime.UtcNow;
-
-                nodeHealth.LastFailureReason = "Скорость 0 Mbps (нет передачи данных)";
-
-                nodeHealth.LastFailureType = ProbeFailureType.HttpTimeout;
-
-                nodeHealth.ConsecutiveFailures++;
-
-                await _healthRepo.SaveNodeHealthAsync(nodeHealth);
-
-                await _quarantineService.RecordFailureAsync(nodeId, ProbeFailureType.HttpTimeout, "Скорость 0 Mbps (нет передачи данных)");
 
             }
 
@@ -6525,7 +6460,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-        List<ProxyNodeItemViewModel> list = Nodes.Where((ProxyNodeItemViewModel n) => IsDeadNodeStatus(n.Status) || n.Latency == "-1" || n.Status == "Недоступен" || (n.SpeedVal == 0.0 && n.HasMeasuredHealth)).ToList();
+        List<ProxyNodeItemViewModel> list = Nodes.Where((ProxyNodeItemViewModel n) => IsDeadNodeStatus(n.Status) || n.Latency == "-1" || n.Status == "Недоступен").ToList();
 
         if (list.Count == 0)
 
