@@ -2161,6 +2161,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         coreRegistry.RegisterAdapter(new SingBoxCoreAdapter());
 
+        coreRegistry.RegisterAdapter(new MihomoCoreAdapter());
+
         coreRegistry.RegisterAdapter(new V2FlyCoreAdapter());
 
         GitHubReleaseProvider releaseProvider = new GitHubReleaseProvider(_httpClient);

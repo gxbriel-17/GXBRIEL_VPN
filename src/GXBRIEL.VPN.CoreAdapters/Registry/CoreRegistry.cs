@@ -153,7 +153,7 @@ public sealed class CoreRegistry : ICoreRegistry
             License = "GPL-3.0",
             ReleaseApiUrl = "https://api.github.com/repos/MetaCubeX/mihomo/releases",
             WebUrl = "https://github.com/MetaCubeX/mihomo",
-            ExecutableNames = ["mihomo-windows-amd64.exe", "mihomo-windows-amd64-v1.exe", "mihomo.exe", "clash.exe", "mihomo"],
+            ExecutableNames = ["mihomo-windows-amd64.exe", "mihomo-windows-amd64-compatible.exe", "mihomo-windows-amd64-v1.exe", "mihomo.exe", "clash.exe", "mihomo"],
             SupportedPlatforms = [TargetOsPlatform.Windows, TargetOsPlatform.Linux, TargetOsPlatform.MacOS],
             SupportedArchitectures = [TargetCpuArchitecture.X64, TargetCpuArchitecture.Arm64],
             Capabilities = CoreCapabilities.SystemProxy | CoreCapabilities.Tun | CoreCapabilities.Routing |
@@ -163,7 +163,7 @@ public sealed class CoreRegistry : ICoreRegistry
                            CoreCapabilities.Hysteria2 | CoreCapabilities.Tuic | CoreCapabilities.Wireguard |
                            CoreCapabilities.ClashApi | CoreCapabilities.Multiprotocol,
             SupportedProtocols = [ProxyProtocol.Vless, ProxyProtocol.Vmess, ProxyProtocol.Trojan, ProxyProtocol.Shadowsocks, ProxyProtocol.Hysteria2, ProxyProtocol.Tuic, ProxyProtocol.Wireguard, ProxyProtocol.Socks, ProxyProtocol.Http],
-            SupportedTransports = [TransportType.Tcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Quic],
+            SupportedTransports = [TransportType.Tcp, TransportType.Ws, TransportType.Grpc, TransportType.HttpUpgrade, TransportType.Quic, TransportType.Xhttp],
             SupportedSecurities = [SecurityType.None, SecurityType.Tls, SecurityType.Reality],
             ConfigFormat = ConfigFormat.Yaml,
             VersionCommand = "-v",

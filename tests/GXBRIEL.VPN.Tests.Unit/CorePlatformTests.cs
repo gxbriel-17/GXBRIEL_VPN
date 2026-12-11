@@ -23,6 +23,8 @@ public class CorePlatformTests
         _registry = new CoreRegistry();
         _registry.RegisterAdapter(new XrayCoreAdapter(_registry.GetDefinition("xray")));
         _registry.RegisterAdapter(new SingBoxCoreAdapter(_registry.GetDefinition("sing-box")));
+        _registry.RegisterAdapter(new MihomoCoreAdapter(_registry.GetDefinition("mihomo")));
+        _registry.RegisterAdapter(new V2FlyCoreAdapter());
 
         _compatibilityService = new ProtocolCoreCompatibilityService(_registry);
         _selectionEngine = new CoreSelectionEngine(_registry, _compatibilityService);
@@ -91,8 +93,7 @@ public class CorePlatformTests
         };
 
         var compatible = _compatibilityService.GetCompatibleDefinitions(node);
-        compatible.Select(c => c.Id).Should().Contain(["xray", "sing-box"]);
-        compatible.Select(c => c.Id).Should().NotContain("mihomo");
+        compatible.Select(c => c.Id).Should().Contain(["xray", "sing-box", "mihomo"]);
         compatible.Select(c => c.Id).Should().NotContain("hysteria2");
     }
 
@@ -107,7 +108,7 @@ public class CorePlatformTests
         };
 
         var compatible = _compatibilityService.GetCompatibleDefinitions(node);
-        compatible.Select(c => c.Id).Should().ContainSingle().Which.Should().Be("sing-box");
+        compatible.Select(c => c.Id).Should().Contain(["sing-box", "mihomo"]);
         compatible.Select(c => c.Id).Should().NotContain("xray");
     }
 
@@ -124,6 +125,7 @@ public class CorePlatformTests
         var compatible = _compatibilityService.GetCompatibleDefinitions(node);
 
         compatible.Select(c => c.Id).Should().Contain("xray");
+        compatible.Select(c => c.Id).Should().Contain("mihomo");
         compatible.Select(c => c.Id).Should().NotContain("sing-box");
     }
 
@@ -237,7 +239,7 @@ public class CorePlatformTests
 
         result.IsSupported.Should().BeTrue();
         result.PreferredCore!.Id.Should().Be("sing-box");
-        result.FallbackCores.Should().BeEmpty();
+        result.FallbackCores.Select(c => c.Id).Should().Contain("mihomo");
     }
 
     [Fact]
@@ -252,8 +254,13 @@ public class CorePlatformTests
         };
 
         _compatibilityService.GetCompatibleDefinitions(node).Select(c => c.Id)
-            .Should().ContainSingle().Which.Should().Be("sing-box");
+            .Should().Contain(["sing-box", "mihomo"]);
         _selectionEngine.SelectCore(node, ConnectionMode.SystemProxy).PreferredCore!.Id.Should().Be("sing-box");
+        var mihomoOverride = new CorePreferences
+        {
+            ProtocolCoreOverrides = new() { { ProxyProtocol.Vmess, "mihomo" } }
+        };
+        _selectionEngine.SelectCore(node, ConnectionMode.SystemProxy, mihomoOverride).PreferredCore!.Id.Should().Be("mihomo");
     }
 
     // ── 4. CORE ASSET RESOLVER TESTS ──────────────────────────────────────────

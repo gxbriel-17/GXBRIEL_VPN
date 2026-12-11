@@ -106,6 +106,7 @@ public static class ScenarioAutoConnect
             var xrayAdapter = new XrayCoreAdapter();
             coreRegistry.RegisterAdapter(xrayAdapter);
             coreRegistry.RegisterAdapter(new SingBoxCoreAdapter());
+            coreRegistry.RegisterAdapter(new MihomoCoreAdapter());
             coreRegistry.RegisterAdapter(new V2FlyCoreAdapter());
 
             var compatService = new ProtocolCoreCompatibilityService(coreRegistry);
