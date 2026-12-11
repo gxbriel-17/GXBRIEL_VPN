@@ -516,17 +516,24 @@ public class XrayVerticalSliceIntegrationTests
         };
 
         var workingNodes = new System.Collections.Concurrent.ConcurrentBag<string>();
-        var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = 12 };
+        var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = 3 };
 
         await Parallel.ForEachAsync(nodes, parallelOptions, async (node, ct) =>
         {
-            var res = await probeExecutor.ProbeNodeAsync(node, options, ct);
-            if (res.IsSuccess)
+            var (probe, speed) = await probeExecutor.ProbeThenMeasureAsync(
+                node, options, "https://speed.cloudflare.com/__down?bytes=25000000", speedTimeoutSeconds: 12, ct);
+            if (probe.IsSuccess)
             {
-                var speed = await probeExecutor.MeasureSpeedAsync(node, "https://speed.cloudflare.com/__down?bytes=25000000", 6, ct);
-                var info = $"[WORKING NODE] {node.Remark}: Latency={res.HttpLatencyMs}ms, Speed={speed:F2}Mbps, TotalRTT={res.TotalLatencyMs}ms";
+                var speedText = speed is { CalculatedMbps: > 0 }
+                    ? $"{speed.CalculatedMbps:F2}Mbps ({speed.BytesReadExact} bytes, {speed.RawSource})"
+                    : $"FAILED ({speed?.RawSource ?? "no result"})";
+                var info = $"[WORKING NODE] {node.Remark}: Latency={probe.HttpLatencyMs}ms, Speed={speedText}, TotalRTT={probe.TotalLatencyMs}ms";
                 workingNodes.Add(info);
                 Console.WriteLine(info);
+            }
+            else
+            {
+                Console.WriteLine($"[FAILED NODE] {node.Remark}: {probe.FailureType}, {probe.ErrorMessage}");
             }
         });
 
