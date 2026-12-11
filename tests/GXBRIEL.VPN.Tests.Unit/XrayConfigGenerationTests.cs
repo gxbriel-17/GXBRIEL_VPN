@@ -84,6 +84,35 @@ public class XrayConfigGenerationTests
         await Assert.ThrowsAsync<NotSupportedException>(() => adapter.GenerateClientConfigJsonAsync(node, 10808, 10809));
     }
 
+    [Theory]
+    [InlineData("none", "auto")]
+    [InlineData("NONE", "auto")]
+    [InlineData("", "auto")]
+    [InlineData("unknown-mode", "auto")]
+    [InlineData("packet-up", "packet-up")]
+    [InlineData("stream-up", "stream-up")]
+    [InlineData("stream-one", "stream-one")]
+    public async Task GenerateClientConfigJsonAsync_XhttpNormalizesTransportMode(string input, string expected)
+    {
+        var adapter = new XrayCoreAdapter();
+        var node = new ProxyNode
+        {
+            Protocol = ProxyProtocol.Vless,
+            Address = "example.com",
+            Port = 8010,
+            UserId = "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            Security = SecurityType.Tls,
+            Transport = TransportType.Xhttp,
+            Sni = "example.com",
+            Host = "example.com",
+            HeaderType = input
+        };
+
+        var json = JsonNode.Parse(await adapter.GenerateClientConfigJsonAsync(node, 10808, 10809));
+        json!["outbounds"]!.AsArray()[0]!["streamSettings"]!["xhttpSettings"]!["mode"]!
+            .GetValue<string>().Should().Be(expected);
+    }
+
     [Fact]
     public async Task GenerateClientConfigJsonAsync_VlessWithoutTls_RejectsXrayAndUsesSingBox()
     {

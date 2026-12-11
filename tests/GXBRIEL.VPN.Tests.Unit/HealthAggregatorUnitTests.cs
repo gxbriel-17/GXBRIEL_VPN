@@ -104,4 +104,65 @@ public sealed class HealthAggregatorUnitTests
         Assert.Equal(ProbeLevel.StaticValidation, health.LastLevelReached);
         Assert.Equal(ProbeFailureType.UnsupportedProtocol, health.LastFailureType);
     }
+
+    [Theory]
+    [InlineData(ProbeFailureType.CoreConfigRejected)]
+    [InlineData(ProbeFailureType.CoreLaunchFailure)]
+    [InlineData(ProbeFailureType.BaselineUnavailable)]
+    [InlineData(ProbeFailureType.Cancelled)]
+    public void AggregateSamples_InconclusiveFailures_PreserveLastKnownNodeHealth(ProbeFailureType failureType)
+    {
+        var existing = new NodeHealth
+        {
+            NodeId = "node-local-failure",
+            Status = NodeHealthStatus.Healthy,
+            Score = 81,
+            SampleCount = 5,
+            SuccessCount = 4,
+            FailureCount = 1,
+            ConsecutiveFailures = 0,
+            ConsecutiveSuccesses = 2,
+            LastSuccessAt = DateTime.UtcNow.AddMinutes(-2),
+            MedianRttMs = 95
+        };
+        var sample = new NodeHealthSample
+        {
+            NodeId = existing.NodeId,
+            SampledAt = DateTime.UtcNow,
+            IsSuccess = false,
+            FailureType = failureType,
+            ErrorMessage = "Local test could not complete."
+        };
+
+        var health = _aggregator.AggregateSamples(existing.NodeId, [sample], existing);
+
+        Assert.Equal(NodeHealthStatus.Healthy, health.Status);
+        Assert.Equal(81, health.Score);
+        Assert.Equal(5, health.SampleCount);
+        Assert.Equal(1, health.FailureCount);
+        Assert.Equal(0, health.ConsecutiveFailures);
+        Assert.Equal(2, health.ConsecutiveSuccesses);
+        Assert.Equal(sample.FailureType, health.LastFailureType);
+        Assert.Equal(sample.ErrorMessage, health.LastFailureReason);
+    }
+
+    [Fact]
+    public void AggregateSamples_InconclusiveFailureBetweenRemoteFailures_DoesNotCountAsNodeFailure()
+    {
+        var now = DateTime.UtcNow;
+        var samples = new List<NodeHealthSample>
+        {
+            new() { NodeId = "node-mixed", SampledAt = now.AddMinutes(-4), IsSuccess = false, FailureType = ProbeFailureType.HttpTimeout },
+            new() { NodeId = "node-mixed", SampledAt = now.AddMinutes(-3), IsSuccess = false, FailureType = ProbeFailureType.CoreLaunchFailure },
+            new() { NodeId = "node-mixed", SampledAt = now.AddMinutes(-2), IsSuccess = false, FailureType = ProbeFailureType.HttpTimeout },
+            new() { NodeId = "node-mixed", SampledAt = now, IsSuccess = false, FailureType = ProbeFailureType.HttpTimeout }
+        };
+
+        var health = _aggregator.AggregateSamples("node-mixed", samples);
+
+        Assert.Equal(NodeHealthStatus.Dead, health.Status);
+        Assert.Equal(3, health.ConsecutiveFailures);
+        Assert.Equal(3, health.FailureCount);
+        Assert.Equal(0, health.SuccessCount);
+    }
 }

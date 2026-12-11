@@ -49,7 +49,27 @@ public sealed class HealthAggregator : IHealthAggregator
         if (samples.Count == 0)
             return health;
 
-        var ordered = samples.OrderBy(s => s.SampledAt).ToList();
+        var allOrdered = samples.OrderBy(s => s.SampledAt).ToList();
+        var latestObserved = allOrdered[^1];
+        var ordered = allOrdered
+            .Where(s => s.IsSuccess ||
+                        (s.LevelReached == ProbeLevel.StaticValidation && !s.IsSuccess) ||
+                        !ProbeOutcomePolicy.IsInconclusive(s.FailureType))
+            .ToList();
+
+        // A local failure (missing core, rejected config, unavailable WAN, or cancellation)
+        // is useful diagnostic data, but it is not evidence that the remote node is dead.
+        // Keep the last known network health while surfacing when and why the latest test ended.
+        if (ordered.Count == 0)
+        {
+            health.LastTestedAt = latestObserved.SampledAt;
+            health.LastLevelReached = latestObserved.LevelReached;
+            health.LastFailureType = latestObserved.FailureType;
+            if (!string.IsNullOrWhiteSpace(latestObserved.ErrorMessage))
+                health.LastFailureReason = latestObserved.ErrorMessage;
+            return health;
+        }
+
         var now = DateTime.UtcNow;
 
         health.SampleCount = ordered.Count;

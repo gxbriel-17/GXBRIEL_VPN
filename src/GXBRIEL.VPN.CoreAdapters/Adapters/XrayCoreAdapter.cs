@@ -651,7 +651,10 @@ public sealed class XrayCoreAdapter : ICoreAdapter
                 {
                     ["path"] = node.Path ?? "/",
                     ["host"] = node.Host ?? node.Sni ?? node.Address,
-                    ["mode"] = !string.IsNullOrWhiteSpace(node.HeaderType) ? node.HeaderType : "auto"
+                    // Subscription formats sometimes use "none" for an unset mode.
+                    // Xray's XHTTP transport rejects that value at startup; auto is
+                    // the compatible default and lets Xray negotiate the transport.
+                    ["mode"] = NormalizeXhttpMode(node.HeaderType)
                 };
                 break;
             case TransportType.Kcp:
@@ -679,5 +682,16 @@ public sealed class XrayCoreAdapter : ICoreAdapter
 
         outbound["streamSettings"] = streamSettings;
         return outbound;
+    }
+
+    private static string NormalizeXhttpMode(string? mode)
+    {
+        if (string.IsNullOrWhiteSpace(mode) || mode.Equals("none", StringComparison.OrdinalIgnoreCase))
+            return "auto";
+
+        var normalized = mode.Trim().ToLowerInvariant();
+        return normalized is "auto" or "packet-up" or "stream-up" or "stream-one"
+            ? normalized
+            : "auto";
     }
 }
