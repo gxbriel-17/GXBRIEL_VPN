@@ -202,14 +202,27 @@ public class Program : System.Windows.Application
                     {
                         try
                         {
-                            var path = p.MainModule?.FileName;
-                            if (path == null || !Path.GetFullPath(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-                            if (name is "GXBRIEL_VPN" or "GXBRIEL.VPN.App")
+                            var isApplication = name is "GXBRIEL_VPN" or "GXBRIEL.VPN.App";
+                            string? path = null;
+                            try { path = p.MainModule?.FileName; } catch { }
+                            var belongsToInstall = path != null &&
+                                Path.GetFullPath(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+
+                            // MainModule can be inaccessible for a same-user WPF process on Windows.
+                            // During an install, close the product UI by its unique process name even
+                            // when Windows does not disclose its executable path. Core processes remain
+                            // path-scoped so an unrelated Xray/sing-box instance is never terminated.
+                            if (!belongsToInstall && !(isApplication && path == null)) continue;
+
+                            if (isApplication)
                             {
                                 if (p.CloseMainWindow() && p.WaitForExit(5000)) continue;
                             }
                             p.Kill();
-                            p.WaitForExit(1500);
+                            if (!p.WaitForExit(5000) && belongsToInstall)
+                            {
+                                throw new IOException($"Could not stop '{name}' from the install directory: {path}");
+                            }
                         }
                         catch { }
                     }
