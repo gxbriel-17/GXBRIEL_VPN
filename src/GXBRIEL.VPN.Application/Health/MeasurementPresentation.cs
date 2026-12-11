@@ -12,6 +12,8 @@ public static class MeasurementPresentation
             ? DefaultSpeedUrl
             : url.Trim();
 
+    public static bool IsExpectedProbeStatus(int actualStatus, int expectedStatus) => actualStatus == expectedStatus;
+
     public static string CoreStatus(ProbeFailureType failure) => failure switch
     {
         ProbeFailureType.NoCompatibleCore => "Нет ядра",

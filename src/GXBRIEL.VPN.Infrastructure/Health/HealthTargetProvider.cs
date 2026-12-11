@@ -18,7 +18,7 @@ public sealed class HealthTargetProvider : IHealthTargetProvider
         {
             Id = "cloudflare_204",
             Name = "Cloudflare 204",
-            Url = "http://cp.cloudflare.com/generate_204",
+            Url = "https://cp.cloudflare.com/generate_204",
             ExpectedStatusCode = 204,
             TimeoutMs = 8000
         },
@@ -36,14 +36,6 @@ public sealed class HealthTargetProvider : IHealthTargetProvider
             Name = "Microsoft Connect",
             Url = "http://www.msftconnecttest.com/connecttest.txt",
             ExpectedStatusCode = 200,
-            TimeoutMs = 8000
-        },
-        new HealthTarget
-        {
-            Id = "cloudflare_204",
-            Name = "Cloudflare 204",
-            Url = "https://cp.cloudflare.com/generate_204",
-            ExpectedStatusCode = 204,
             TimeoutMs = 8000
         }
     ];

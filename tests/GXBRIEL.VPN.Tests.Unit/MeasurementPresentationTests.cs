@@ -27,4 +27,16 @@ public class MeasurementPresentationTests
     [InlineData("CoreFailedToListen", "не открыло локальный порт")]
     public void ExplainsObservedFailures(string source, string expected)
         => Assert.Contains(expected, MeasurementPresentation.SpeedFailure(source));
+
+    [Theory]
+    [InlineData(204, 204, true)]
+    [InlineData(200, 200, true)]
+    [InlineData(200, 204, false)]
+    [InlineData(302, 204, false)]
+    [InlineData(403, 204, false)]
+    [InlineData(500, 204, false)]
+    public void ProbeStatusMustMatchTarget(int actual, int expected, bool success)
+    {
+        Assert.Equal(success, MeasurementPresentation.IsExpectedProbeStatus(actual, expected));
+    }
 }

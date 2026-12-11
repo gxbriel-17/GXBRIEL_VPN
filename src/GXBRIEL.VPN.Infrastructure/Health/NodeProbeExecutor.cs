@@ -128,8 +128,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                         {
                             ["tag"] = "dns-direct",
                             ["type"] = "udp",
-                            ["server"] = "77.88.8.8",
-                            ["detour"] = "direct"
+                            ["server"] = "77.88.8.8"
                         }
                     }
                 };
@@ -429,7 +428,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             {
                 result.IsSuccess = false;
                 result.FailureType = ProbeFailureType.LocalInboundFailure;
-                result.ResultStatus = NodeHealthStatus.Dead;
+                result.ResultStatus = NodeHealthStatus.Unknown;
                 var logSummary = coreLogs.ToString().Trim();
                 result.ErrorMessage = !string.IsNullOrWhiteSpace(logSummary) 
                     ? $"Core failed to open inbound ({socksPort}/{httpPort}): {logSummary}" 
@@ -455,6 +454,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             {
                 Proxy = new WebProxy(proxyUri),
                 UseProxy = true,
+                AllowAutoRedirect = false,
                 ConnectTimeout = TimeSpan.FromSeconds(probeTimeoutSeconds)
             };
 
@@ -480,12 +480,11 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                     using var response = await httpClient.GetAsync(target.Url, HttpCompletionOption.ResponseHeadersRead, linkedAttemptCts.Token);
                     swHttp.Stop();
 
-                    // v2rayN parity: GetRealPingTime не проверяет статус вообще.
-                    // Любой HTTP ответ (200, 204, 302, 403, 500...) = туннель работает.
+                    // Reachability alone is not proof of the expected target response.
                     var elapsed = (int)swHttp.ElapsedMilliseconds;
-                    if (elapsed > 0)
+                    if (MeasurementPresentation.IsExpectedProbeStatus((int)response.StatusCode, target.ExpectedStatusCode))
                     {
-                        httpLatencies.Add(elapsed);
+                        httpLatencies.Add(Math.Max(1, elapsed));
                         result.HealthTarget = target.Id;
                     }
                 }
@@ -517,9 +516,9 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                     swFb.Stop();
 
                     var elapsed = (int)swFb.ElapsedMilliseconds;
-                    if (elapsed > 0)
+                    if (MeasurementPresentation.IsExpectedProbeStatus((int)response.StatusCode, fallbackTarget.ExpectedStatusCode))
                     {
-                        httpLatencies.Add(elapsed);
+                        httpLatencies.Add(Math.Max(1, elapsed));
                         result.HealthTarget = fallbackTarget.Id;
                     }
                 }
@@ -791,12 +790,10 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 await tcp.ConnectAsync(host, port, cts.Token);
                 var stream = tcp.GetStream();
                 await stream.WriteAsync(socks5Greeting, cts.Token);
-                var read = await stream.ReadAsync(buf.AsMemory(0, 2), cts.Token);
-                if (read >= 2 && buf[0] == 0x05)
-                {
+                await stream.ReadExactlyAsync(buf.AsMemory(0, 2), cts.Token);
+                if (buf[0] == 0x05 && buf[1] == 0x00)
                     return true;
-                }
-                return true;
+                await Task.Delay(50, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -959,12 +956,12 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             if (OperatingSystem.IsWindows() && jobObject != null)
                 jobObject.AssignProcess(coreProc);
 
-            var isSocksReady = await WaitForLocalPortAsync("127.0.0.1", socksPort, TimeSpan.FromSeconds(6), ct);
+            var isSocksReady = await WaitForLocalPortAsync("127.0.0.1", socksPort, TimeSpan.FromSeconds(6), ct, coreProc);
             if (!isSocksReady || coreProc.HasExited)
             {
                 probeResult.IsSuccess = false;
                 probeResult.FailureType = ProbeFailureType.LocalInboundFailure;
-                probeResult.ResultStatus = NodeHealthStatus.Dead;
+                probeResult.ResultStatus = NodeHealthStatus.Unknown;
                 var logSummary = coreLogs.ToString().Trim();
                 probeResult.ErrorMessage = !string.IsNullOrWhiteSpace(logSummary)
                     ? $"Core failed to open inbound ({socksPort}/{httpPort}): {logSummary}"
@@ -988,6 +985,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             {
                 Proxy = new WebProxy(proxyUri),
                 UseProxy = true,
+                AllowAutoRedirect = false,
                 ConnectTimeout = TimeSpan.FromSeconds(pingTimeout)
             };
             using var pingClient = new HttpClient(pingHandler)
@@ -1014,9 +1012,9 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                     using var resp = await pingClient.GetAsync(target.Url, HttpCompletionOption.ResponseHeadersRead, linkedAttemptCts.Token);
                     sw.Stop();
                     var elapsed = (int)sw.ElapsedMilliseconds;
-                    if (elapsed > 0)
+                    if (MeasurementPresentation.IsExpectedProbeStatus((int)resp.StatusCode, target.ExpectedStatusCode))
                     {
-                        httpLatencies.Add(elapsed);
+                        httpLatencies.Add(Math.Max(1, elapsed));
                         probeResult.HealthTarget = target.Id;
                     }
                 }
@@ -1040,9 +1038,9 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                     using var resp = await pingClient.GetAsync(fallbackTarget.Url, HttpCompletionOption.ResponseHeadersRead, linkedFb.Token);
                     swFb.Stop();
                     var elapsed = (int)swFb.ElapsedMilliseconds;
-                    if (elapsed > 0)
+                    if (MeasurementPresentation.IsExpectedProbeStatus((int)resp.StatusCode, fallbackTarget.ExpectedStatusCode))
                     {
-                        httpLatencies.Add(elapsed);
+                        httpLatencies.Add(Math.Max(1, elapsed));
                         probeResult.HealthTarget = fallbackTarget.Id;
                     }
                 }
@@ -1216,13 +1214,25 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             return results;
 
         // Group valid nodes by core ID (e.g. xray vs sing-box)
-        var coreGroups = validNodes.GroupBy(n => _compatibilityService.GetCompatibleDefinitions(n)[0].Id);
+        var coreGroups = validNodes.GroupBy(n =>
+            GetRunnableCoreCandidates(n, _compatibilityService.GetCompatibleDefinitions(n))
+                .FirstOrDefault().Definition?.Id);
 
         foreach (var group in coreGroups)
         {
             ct.ThrowIfCancellationRequested();
             var coreId = group.Key;
             var groupNodes = group.ToList();
+            if (string.IsNullOrEmpty(coreId))
+            {
+                foreach (var node in groupNodes)
+                {
+                    var result = await ProbeNodeAsync(node, options, ct);
+                    results[node.Id] = result;
+                    onNodeUpdated?.Invoke(node.Id, result);
+                }
+                continue;
+            }
 
             var coreDef = _coreRegistry.GetDefinition(coreId);
             var adapter = _coreRegistry.GetAdapter(coreId);
@@ -1334,21 +1344,17 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         }
         else if (failedNodes.Count > 0)
         {
-            foreach (var node in failedNodes)
+            var fallbackOptions = new ParallelOptions
             {
-                var failure = new NodeProbeResult
-                {
-                    NodeId = node.Id,
-                    Timestamp = DateTime.UtcNow,
-                    LevelReached = ProbeLevel.CoreLaunchAndLocalInbound,
-                    IsSuccess = false,
-                    FailureType = ProbeFailureType.CoreLaunchFailure,
-                    ResultStatus = NodeHealthStatus.Unhealthy,
-                    ErrorMessage = "Проверка остановлена: ядро не запустилось после одного повтора."
-                };
-                results[node.Id] = failure;
-                onNodeUpdated?.Invoke(node.Id, failure);
-            }
+                MaxDegreeOfParallelism = Math.Clamp(options.Concurrency > 0 ? options.Concurrency : 8, 1, 4),
+                CancellationToken = ct
+            };
+            await Parallel.ForEachAsync(failedNodes, fallbackOptions, async (node, token) =>
+            {
+                var result = await ProbeNodeAsync(node, options, token);
+                results[node.Id] = result;
+                onNodeUpdated?.Invoke(node.Id, result);
+            });
         }
     }
 
@@ -1416,7 +1422,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
             }
 
             // Wait for first port readiness
-            var isReady = await WaitForLocalPortAsync("127.0.0.1", allocatedPorts[0], TimeSpan.FromSeconds(6), ct);
+            var isReady = await WaitForLocalPortAsync("127.0.0.1", allocatedPorts[0], TimeSpan.FromSeconds(6), ct, coreProc);
             if (!isReady || coreProc.HasExited)
             {
                 _logger?.LogWarning("Batch core failed to launch for {Count} nodes. Retrying with smaller batch.", batch.Count);
@@ -1533,6 +1539,7 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
         {
             Proxy = new WebProxy(proxyUri),
             UseProxy = true,
+                AllowAutoRedirect = false,
             ConnectTimeout = fetchTimeout
         };
 
@@ -1554,11 +1561,11 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 using var response = await httpClient.GetAsync(target.Url, HttpCompletionOption.ResponseHeadersRead, linkedAttemptCts.Token).ConfigureAwait(false);
                 swHttp.Stop();
 
-                // v2rayN parity: Any HTTP response from target proves the proxy tunnel is functioning.
+                // Require the same response contract as active connection monitoring.
                 var ms = (int)swHttp.ElapsedMilliseconds;
-                if (ms > 0)
+                if (MeasurementPresentation.IsExpectedProbeStatus((int)response.StatusCode, target.ExpectedStatusCode))
                 {
-                    httpLatencies.Add(ms);
+                    httpLatencies.Add(Math.Max(1, ms));
                     result.HealthTarget = target.Id;
                 }
             }
@@ -1590,9 +1597,9 @@ public sealed class NodeProbeExecutor : INodeProbeExecutor
                 swFb.Stop();
 
                 var ms = (int)swFb.ElapsedMilliseconds;
-                if (ms > 0)
+                if (MeasurementPresentation.IsExpectedProbeStatus((int)response.StatusCode, fallback.ExpectedStatusCode))
                 {
-                    httpLatencies.Add(ms);
+                    httpLatencies.Add(Math.Max(1, ms));
                     result.HealthTarget = fallback.Id;
                 }
             }
