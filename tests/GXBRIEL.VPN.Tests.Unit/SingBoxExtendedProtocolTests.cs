@@ -23,6 +23,7 @@ public sealed class SingBoxExtendedProtocolTests
         var config = JsonNode.Parse(await _adapter.GenerateClientConfigJsonAsync(node, 10808, 10809))!;
         var outbound = config["outbounds"]![0]!;
 
+        Assert.Equal("127.0.0.1:10811", config["experimental"]!["clash_api"]!["external_controller"]!.GetValue<string>());
         Assert.Equal("hysteria", outbound["type"]!.GetValue<string>());
         Assert.Equal("secret", outbound["auth_str"]!.GetValue<string>());
         Assert.Equal(25, outbound["up_mbps"]!.GetValue<int>());

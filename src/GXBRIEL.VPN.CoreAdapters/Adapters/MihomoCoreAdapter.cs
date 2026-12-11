@@ -70,6 +70,7 @@ public sealed class MihomoCoreAdapter : ICoreAdapter
         config["proxies"] = new JsonArray(BuildProxy(node, UniqueName(node, 0)));
         config["proxy-groups"] = new JsonArray(BuildProxyGroup([UniqueName(node, 0)]));
         config["rules"] = BuildRules(profile);
+        SetExternalController(config, localHttpPort > 0 ? localHttpPort + 2 : 9090);
         return Task.FromResult(config.ToJsonString(JsonOptions));
     }
 
@@ -111,6 +112,7 @@ public sealed class MihomoCoreAdapter : ICoreAdapter
     {
         EnsureSupported(node);
         var config = CreateBaseConfig();
+        SetExternalController(config, clashApiPort > 0 ? clashApiPort : localHttpPort > 0 ? localHttpPort + 2 : 9090);
         config["mixed-port"] = localHttpPort;
         config["proxies"] = new JsonArray(BuildProxy(node, UniqueName(node, 0)));
         config["proxy-groups"] = new JsonArray(BuildProxyGroup([UniqueName(node, 0)]));
@@ -139,6 +141,9 @@ public sealed class MihomoCoreAdapter : ICoreAdapter
         ["allow-lan"] = false, ["bind-address"] = "127.0.0.1", ["mode"] = "rule",
         ["log-level"] = "warning", ["ipv6"] = false, ["unified-delay"] = true
     };
+
+    private static void SetExternalController(JsonObject config, int port) =>
+        config["external-controller"] = $"127.0.0.1:{port}";
 
     private static JsonObject BuildProxy(ProxyNode node, string name)
     {

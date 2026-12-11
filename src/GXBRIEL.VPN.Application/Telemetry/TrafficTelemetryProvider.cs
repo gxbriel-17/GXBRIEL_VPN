@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Net.NetworkInformation;
+using System.Net.WebSockets;
+using System.Text;
 using System.Text.Json.Nodes;
 using GXBRIEL.VPN.Application.Contracts;
 
@@ -22,6 +24,13 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
     private double _singBoxDownSpeed;
     private double _singBoxUpSpeed;
     private DateTime _singBoxLastSeen = DateTime.MinValue;
+    private CancellationTokenSource? _mihomoStreamCts;
+    private Task? _mihomoStreamTask;
+    private int _mihomoControllerPort;
+    private double _mihomoDownSpeed;
+    private double _mihomoUpSpeed;
+    private DateTime _mihomoLastSeen = DateTime.MinValue;
+    private DateTime _mihomoLastSampleTime = DateTime.MinValue;
     private DateTime _lastXrayFailureTime = DateTime.MinValue;
     private static string? _cachedXrayBinary;
 
@@ -138,6 +147,100 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
         }
     }
 
+    private void EnsureMihomoStreaming(int controllerPort)
+    {
+        lock (_lock)
+        {
+            if (_mihomoStreamTask != null && !_mihomoStreamTask.IsCompleted && _mihomoControllerPort == controllerPort)
+                return;
+
+            _mihomoControllerPort = controllerPort;
+            _mihomoStreamCts?.Cancel();
+            _mihomoStreamCts?.Dispose();
+            _mihomoStreamCts = new CancellationTokenSource();
+            var ct = _mihomoStreamCts.Token;
+            _mihomoStreamTask = Task.Run(() => RunMihomoStreamLoopAsync(controllerPort, ct), ct);
+        }
+    }
+
+    private async Task RunMihomoStreamLoopAsync(int controllerPort, CancellationToken ct)
+    {
+        var uri = new UriBuilder("ws", "127.0.0.1", controllerPort, "/traffic").Uri;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                using var socket = new ClientWebSocket();
+                await socket.ConnectAsync(uri, ct).ConfigureAwait(false);
+                var buffer = new byte[4096];
+                while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+                {
+                    using var message = new MemoryStream();
+                    WebSocketReceiveResult result;
+                    do
+                    {
+                        result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
+                        if (result.MessageType == WebSocketMessageType.Close) break;
+                        message.Write(buffer, 0, result.Count);
+                    } while (!result.EndOfMessage);
+
+                    if (result.MessageType == WebSocketMessageType.Close) break;
+                    if (result.MessageType != WebSocketMessageType.Text) continue;
+
+                    var json = JsonNode.Parse(Encoding.UTF8.GetString(message.ToArray()));
+                    if (json == null) continue;
+                    var now = DateTime.UtcNow;
+                    var down = json["down"]?.GetValue<double>() ?? 0;
+                    var up = json["up"]?.GetValue<double>() ?? 0;
+                    lock (_lock)
+                    {
+                        var sampleSeconds = _mihomoLastSampleTime == DateTime.MinValue
+                            ? 0
+                            : Math.Max(0, (now - _mihomoLastSampleTime).TotalSeconds);
+                        _mihomoDownSpeed = Math.Max(0, down);
+                        _mihomoUpSpeed = Math.Max(0, up);
+                        // Mihomo reports session totals as well as current rates.
+                        // Prefer totals to rate integration so the dashboard does not
+                        // drift when WebSocket samples arrive late.
+                        if (TryReadCounter(json["downTotal"], out var totalDown)) _sessionDownloaded = totalDown;
+                        else _sessionDownloaded += (long)(_mihomoDownSpeed * sampleSeconds);
+                        if (TryReadCounter(json["upTotal"], out var totalUp)) _sessionUploaded = totalUp;
+                        else _sessionUploaded += (long)(_mihomoUpSpeed * sampleSeconds);
+                        _mihomoLastSeen = now;
+                        _mihomoLastSampleTime = now;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch
+            {
+                lock (_lock)
+                {
+                    _mihomoDownSpeed = 0;
+                    _mihomoUpSpeed = 0;
+                }
+            }
+
+            try { await Task.Delay(1000, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    private static bool TryReadCounter(JsonNode? value, out long counter)
+    {
+        counter = 0;
+        try
+        {
+            if (value is JsonValue jsonValue && jsonValue.TryGetValue<long>(out counter))
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
     public async Task<TrafficSnapshot> GetLiveTrafficSnapshotAsync(
         string? coreId,
         int localHttpPort,
@@ -159,10 +262,11 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
                 IsSupported: false);
         }
 
-        // 1. Try sing-box Clash API (dynamic port localHttpPort + 3, or 9090 fallback) if core is sing-box
+        // The allocator reserves the controller API at localHttpPort + 2.
+        // Try sing-box Clash API on that port (or 9090 for standalone callers).
         if (string.Equals(coreId, "sing-box", StringComparison.OrdinalIgnoreCase))
         {
-            var clashPort = localHttpPort > 0 && localHttpPort != 17480 ? localHttpPort + 3 : 9090;
+            var clashPort = localHttpPort > 0 && localHttpPort != 17480 ? localHttpPort + 2 : 9090;
             EnsureSingBoxStreaming(clashPort);
 
             bool isAlive;
@@ -183,6 +287,25 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
                 return new TrafficSnapshot(sessDown, sessUp, down, up, IsSupported: true);
             }
             // If Clash API isn't reachable yet, fall through to Wintun interface counter fallback
+        }
+
+        // Mihomo's external controller exposes /traffic as a WebSocket stream.
+        // The adapter binds it to loopback at the reserved localHttpPort + 2.
+        if (string.Equals(coreId, "mihomo", StringComparison.OrdinalIgnoreCase))
+        {
+            var controllerPort = localHttpPort > 0 ? localHttpPort + 2 : 9090;
+            EnsureMihomoStreaming(controllerPort);
+            lock (_lock)
+            {
+                var isAlive = DateTime.UtcNow - _mihomoLastSeen < TimeSpan.FromSeconds(3.5);
+                if (isAlive) _lastSampleTime = now;
+                return new TrafficSnapshot(
+                    _sessionDownloaded,
+                    _sessionUploaded,
+                    isAlive ? _mihomoDownSpeed : 0,
+                    isAlive ? _mihomoUpSpeed : 0,
+                    IsSupported: true);
+            }
         }
 
         // 2. Try Xray Stats API (dokodemo-door on localHttpPort + 2) if core is Xray
@@ -383,6 +506,14 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
             _singBoxDownSpeed = 0;
             _singBoxUpSpeed = 0;
             _singBoxLastSeen = DateTime.MinValue;
+            try { _mihomoStreamCts?.Cancel(); } catch { }
+            _mihomoStreamCts?.Dispose();
+            _mihomoStreamCts = null;
+            _mihomoStreamTask = null;
+            _mihomoDownSpeed = 0;
+            _mihomoUpSpeed = 0;
+            _mihomoLastSeen = DateTime.MinValue;
+            _mihomoLastSampleTime = DateTime.MinValue;
             _lastSampleTime = DateTime.UtcNow;
             _lastTunSample = DateTime.MinValue;
             _lastTunBytesDown = 0;
@@ -396,6 +527,8 @@ public sealed class TrafficTelemetryProvider : ITrafficTelemetryProvider, IDispo
         {
             try { _singBoxStreamCts?.Cancel(); } catch { }
             _singBoxStreamCts = null;
+            try { _mihomoStreamCts?.Cancel(); } catch { }
+            _mihomoStreamCts = null;
         }
         _clashClient.Dispose();
         _httpClient.Dispose();

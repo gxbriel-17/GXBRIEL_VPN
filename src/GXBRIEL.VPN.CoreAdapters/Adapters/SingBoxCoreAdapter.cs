@@ -229,9 +229,8 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
             };
         }
 
-        if (profile != null || localHttpPort <= 0)
         {
-            var clashPort = localHttpPort > 0 ? localHttpPort + 3 : 9090;
+            var clashPort = localHttpPort > 0 ? localHttpPort + 2 : 9090;
             config["experimental"] = new JsonObject
             {
                 ["clash_api"] = new JsonObject
@@ -316,7 +315,7 @@ public sealed class SingBoxCoreAdapter : ICoreAdapter
             });
         }
 
-        var effectiveClashPort = clashApiPort > 0 ? clashApiPort : (localHttpPort > 0 ? localHttpPort + 3 : 9090);
+        var effectiveClashPort = clashApiPort > 0 ? clashApiPort : (localHttpPort > 0 ? localHttpPort + 2 : 9090);
         var config = new JsonObject
         {
             ["log"] = new JsonObject { ["level"] = "warn" },

@@ -1024,7 +1024,7 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
             if (_modeController.Mode == ConnectionMode.Tun && adapter.Capabilities.HasFlag(CoreCapabilities.Tun))
             {
                 var tunOptions = new TunOptions();
-                configJson = await adapter.GenerateTunConfigJsonAsync(node, tunOptions, profile, socksPort, httpPort, httpPort + 3, ct);
+                configJson = await adapter.GenerateTunConfigJsonAsync(node, tunOptions, profile, socksPort, httpPort, httpPort + 2, ct);
             }
             else
             {

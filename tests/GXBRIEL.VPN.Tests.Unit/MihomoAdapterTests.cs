@@ -24,6 +24,7 @@ public sealed class MihomoAdapterTests
         var proxy = config["proxies"]![0]!;
 
         Assert.Equal(10809, config["port"]!.GetValue<int>());
+        Assert.Equal("127.0.0.1:10811", config["external-controller"]!.GetValue<string>());
         Assert.Equal("vless", proxy["type"]!.GetValue<string>());
         Assert.Equal("www.example.com", proxy["servername"]!.GetValue<string>());
         Assert.Equal(node.PublicKey, proxy["reality-opts"]!["public-key"]!.GetValue<string>());
@@ -67,6 +68,7 @@ public sealed class MihomoAdapterTests
 
         Assert.True(config["tun"]!["enable"]!.GetValue<bool>());
         Assert.True(config["tun"]!["strict-route"]!.GetValue<bool>());
+        Assert.Equal("127.0.0.1:10811", config["external-controller"]!.GetValue<string>());
         Assert.Contains("any:53", config["tun"]!["dns-hijack"]!.AsArray().Select(v => v!.GetValue<string>()));
         Assert.True(config["dns"]!["enable"]!.GetValue<bool>());
     }
