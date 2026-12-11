@@ -49,7 +49,14 @@ public sealed class HealthAggregator : IHealthAggregator
         if (samples.Count == 0)
             return health;
 
-        var ordered = samples.OrderBy(s => s.SampledAt).ToList();
+        // Local infrastructure failures are diagnostic, not remote availability samples.
+        // Keep true static protocol incompatibility visible to the selector.
+        var ordered = samples.Where(s => s.IsSuccess ||
+            !ProbeOutcomePolicy.IsInconclusive(s.FailureType) ||
+            s.FailureType == ProbeFailureType.UnsupportedProtocol && s.LevelReached == ProbeLevel.StaticValidation)
+            .OrderBy(s => s.SampledAt).ToList();
+        if (ordered.Count == 0)
+            return health;
         var now = DateTime.UtcNow;
 
         health.SampleCount = ordered.Count;
