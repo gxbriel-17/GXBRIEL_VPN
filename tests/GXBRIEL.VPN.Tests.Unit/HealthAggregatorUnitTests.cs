@@ -104,4 +104,26 @@ public sealed class HealthAggregatorUnitTests
         Assert.Equal(ProbeLevel.StaticValidation, health.LastLevelReached);
         Assert.Equal(ProbeFailureType.UnsupportedProtocol, health.LastFailureType);
     }
+
+    [Theory]
+    [InlineData(ProbeFailureType.CoreLaunchFailure)]
+    [InlineData(ProbeFailureType.CoreConfigRejected)]
+    [InlineData(ProbeFailureType.LocalInboundFailure)]
+    [InlineData(ProbeFailureType.NoCompatibleCore)]
+    public void AggregateSamples_LocalFailureDoesNotCondemnVerifiedNode(ProbeFailureType failure)
+    {
+        var now = DateTime.UtcNow;
+        var samples = new List<NodeHealthSample>
+        {
+            new() { NodeId = "node", SampledAt = now.AddMinutes(-4), IsSuccess = true, HttpLatencyMs = 88 }
+        };
+        for (var i = 3; i >= 1; i--)
+            samples.Add(new NodeHealthSample { NodeId = "node", SampledAt = now.AddMinutes(-i), FailureType = failure, LevelReached = ProbeLevel.CoreLaunchAndLocalInbound });
+
+        var health = _aggregator.AggregateSamples("node", samples);
+        Assert.Equal(NodeHealthStatus.Healthy, health.Status);
+        Assert.Equal(0, health.ConsecutiveFailures);
+        Assert.Equal(88, health.LastRttMs);
+        Assert.Equal(1, health.SampleCount);
+    }
 }

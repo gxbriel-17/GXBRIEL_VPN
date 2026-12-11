@@ -489,7 +489,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         finally { _routingGate.Release(); }
     }
 
-    public async Task<bool> TriggerFailoverAsync(string reason, CancellationToken ct = default)
+    public Task<bool> TriggerFailoverAsync(string reason, CancellationToken ct = default)
+        => TriggerFailoverCoreAsync(reason, proactive: false, ct);
+
+    private async Task<bool> TriggerFailoverCoreAsync(string reason, bool proactive, CancellationToken ct)
     {
         lock (_stateLock)
         {
@@ -514,12 +517,17 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         var allHealth = await _healthRepo.GetAllNodeHealthAsync(ct);
         var allSubs = (await _subscriptionRepo.GetAllSubscriptionsAsync(ct)).ToDictionary(s => s.Id, s => s);
 
-        // Put current active node into cooldown and mark it dead
-        if (_status.ActiveNode != null)
+        // A slow but verified server is not dead. Exclude it only from this switch.
+        var previousNodeId = CurrentStatus.ActiveNode?.Id;
+        if (previousNodeId != null)
         {
-            var failedNodeId = _status.ActiveNode.Id;
-            _nodeCooldowns[failedNodeId] = DateTime.UtcNow.Add(_failoverOptions.CooldownTimeoutFailure);
-            await MarkNodeDeadAsync(failedNodeId, reason);
+            allNodes = allNodes.Where(n => n.Id != previousNodeId).ToList();
+            if (!proactive)
+            {
+                _nodeCooldowns[previousNodeId] = DateTime.UtcNow.Add(_failoverOptions.CooldownTimeoutFailure);
+                if (!allHealth.TryGetValue(previousNodeId, out var previousHealth) || previousHealth.Status != NodeHealthStatus.Dead)
+                    await MarkNodeDeadAsync(previousNodeId, reason);
+            }
         }
 
         var failoverOptions = new AutoSelectionOptions
@@ -544,6 +552,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         }
         if (!selection.IsSuccess || selection.SelectedNode == null)
         {
+            if (proactive && _activeProcess is { HasExited: false } && _activeTrafficVerified)
+            {
+                TransitionState(ConnectionState.Connected, "Текущий сервер сохранён: рабочая альтернатива не найдена.");
+                await RecordEventAsync(ActiveConnectionEventType.FailoverRolledBack, "Proactive switch failed; verified connection retained.");
+                return false;
+            }
             _connectionMonitor.StopMonitoring();
             if (_dnsLeakGuard != null)
             {
@@ -573,6 +587,12 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
         }
         else
         {
+            if (proactive && _activeProcess is { HasExited: false } && _activeTrafficVerified)
+            {
+                TransitionState(ConnectionState.Connected, "Текущий сервер сохранён: рабочая альтернатива не найдена.");
+                await RecordEventAsync(ActiveConnectionEventType.FailoverRolledBack, "Proactive switch failed; verified connection retained.");
+                return false;
+            }
             _connectionMonitor.StopMonitoring();
             if (_dnsLeakGuard != null)
             {
@@ -1049,8 +1069,16 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
 
             _logger?.LogWarning("Active core process unexpectedly exited for node {NodeId}.", nodeId);
 
-            // Self-healing: Trigger failover
-            await TriggerFailoverAsync("Active core process crashed unexpectedly.");
+            // Respect the independent auto-failover setting even on a core crash.
+            if (_failoverOptions.EnableAutoFailover)
+                await TriggerFailoverAsync("Active core process crashed unexpectedly.");
+            else
+            {
+                _connectionMonitor.StopMonitoring();
+                if (!_killSwitchEnabled)
+                    await DisconnectAsync();
+                TransitionState(ConnectionState.Error, "VPN-ядро остановилось. Автопереключение отключено.");
+            }
         };
     }
 
@@ -1104,7 +1132,10 @@ public sealed class ConnectionCoordinator : IConnectionCoordinator
                     altHealth.MedianRttMs > 0 &&
                     altHealth.MedianRttMs + _failoverOptions.MinimumAbsoluteImprovementMs < latencyMs)
                 {
-                    await TriggerFailoverAsync($"Проактивное переключение: высокая задержка {latencyMs} ms (альтернатива ~{altHealth.MedianRttMs} ms).");
+                    // Failover commits routing under the same non-reentrant gate.
+                    _routingGate.Release();
+                    routingGateHeld = false;
+                    await TriggerFailoverCoreAsync($"Проактивное переключение: высокая задержка {latencyMs} ms (альтернатива ~{altHealth.MedianRttMs} ms).", proactive: true, CancellationToken.None);
                 }
             }
         }

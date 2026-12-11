@@ -22,6 +22,8 @@ internal static class PresentationFixture
                 field.SetValue(model, Activator.CreateInstance(field.FieldType));
         }
         Set(model, "_isLoadingPreferences", true);
+        Set(model, "_autoSelectEnabled", true);
+        Set(model, "_autoFailoverEnabled", true);
         Set(model, "_currentScreen", "Servers");
         Set(model, "_selectedSettingsSection", "General");
         Set(model, "_selectedFilterChip", "All");
