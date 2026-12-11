@@ -12,6 +12,8 @@ public static class SpeedResponseReader
         SpeedMeasurementDetails Invalid(string reason) => new(0, 0, 0, 0, 0, timestamp, reason);
         if (!response.IsSuccessStatusCode)
             return Invalid($"HTTP/{(int)response.StatusCode}");
+        if (response.Content.Headers.ContentType?.MediaType?.Equals("text/html", StringComparison.OrdinalIgnoreCase) == true)
+            return Invalid("UnexpectedContentType:text/html");
 
         using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var window = new CancellationTokenSource(duration);
@@ -21,6 +23,7 @@ public static class SpeedResponseReader
         long lastSampleBytes = 0;
         double maxBytesPerSecond = 0;
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+        var prefix = new byte[512];
         long bytes = 0;
         try
         {
@@ -28,6 +31,8 @@ public static class SpeedResponseReader
             {
                 var read = await stream.ReadAsync(buffer.AsMemory(0, 65536), linked.Token);
                 if (read == 0) break;
+                if (bytes < prefix.Length)
+                    buffer.AsSpan(0, (int)Math.Min(read, prefix.Length - bytes)).CopyTo(prefix.AsSpan((int)bytes));
                 bytes += read;
 
                 var elapsed = timer.Elapsed;
@@ -60,6 +65,12 @@ public static class SpeedResponseReader
         }
         timer.Stop();
         ct.ThrowIfCancellationRequested();
+        var prefixText = System.Text.Encoding.ASCII.GetString(prefix, 0, (int)Math.Min(bytes, prefix.Length)).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+        if (prefixText.StartsWith("<!doctype html", StringComparison.OrdinalIgnoreCase) ||
+            prefixText.StartsWith("<html", StringComparison.OrdinalIgnoreCase) ||
+            prefixText.StartsWith("<head", StringComparison.OrdinalIgnoreCase) ||
+            prefixText.StartsWith("<body", StringComparison.OrdinalIgnoreCase))
+            return Invalid("UnexpectedPayload:HTML");
         if (bytes < 4096) return Invalid("InsufficientPayload");
 
         // Only complete measurement intervals qualify as a peak. A buffered final

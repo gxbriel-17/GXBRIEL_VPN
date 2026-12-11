@@ -187,6 +187,11 @@ public class XrayVerticalSliceIntegrationTests
         public int MaxBatchSize { get; private set; }
         protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
         {
+            if (method!.Name == "Supports") return true;
+            if (method.Name == "get_CoreId") return "xray";
+            if (method.Name == "get_DisplayName") return "Test Xray";
+            if (method.Name == "get_Capabilities") return GXBRIEL.VPN.Domain.Enums.CoreCapabilities.None;
+            if (method.Name == "get_Definition") return new GXBRIEL.VPN.Domain.Models.CoreDefinition { Id = "xray" };
             Assert.Equal("GenerateBatchClientConfigJsonAsync", method!.Name);
             var pairs = (IReadOnlyList<(GXBRIEL.VPN.Domain.Models.ProxyNode Node, int Port)>)args![0]!;
             MaxBatchSize = Math.Max(MaxBatchSize, pairs.Count);
@@ -242,7 +247,7 @@ public class XrayVerticalSliceIntegrationTests
     }
 
     [Fact]
-    public async Task RealPingMeasuresWarmSecondRequestAndKeepsAnyHttpResponseSemantics()
+    public async Task RealPingMeasuresWarmSecondRequestAndRejectsUnexpectedHttpStatus()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var server = new TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -284,8 +289,9 @@ public class XrayVerticalSliceIntegrationTests
             var result = await task;
             await serve.WaitAsync(timeout.Token);
             Assert.Equal(2, requests);
-            Assert.True(result.IsSuccess);
-            Assert.InRange(result.HttpLatencyMs, 1, 300);
+            Assert.False(result.IsSuccess);
+            Assert.NotEqual(GXBRIEL.VPN.Domain.Enums.ProbeFailureType.None, result.FailureType);
+            Assert.Equal(-1, result.HttpLatencyMs);
         }
         finally
         {

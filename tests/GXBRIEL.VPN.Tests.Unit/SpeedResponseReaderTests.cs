@@ -22,6 +22,18 @@ public class SpeedResponseReaderTests
     }
 
     [Fact]
+    public async Task LargeHtmlErrorPageIsNotCountedAsSpeedPayload()
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<!doctype html><html><body>" + new string('x', 8192) + "</body></html>")
+        };
+        var result = await SpeedResponseReader.ReadAsync(response, TimeSpan.FromSeconds(1));
+        Assert.Equal(0, result.CalculatedMbps);
+        Assert.Equal("UnexpectedPayload:HTML", result.RawSource);
+    }
+
+    [Fact]
     public async Task WindowExpiryPreservesRealTransferredBytes()
     {
         using var response = new HttpResponseMessage(HttpStatusCode.OK)

@@ -4875,282 +4875,87 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
 
 
-            // ── Phase 1: RealPing Batch (v2rayN parity: ultra-fast via single batch core) ──
+            // Combined probe + speed uses the same validated ephemeral core per node.
+            // Standalone high-throughput batch RealPing remains available as a separate action.
+            int completed = 0;
+            int speedMeasured = 0;
+            int concurrency = Math.Clamp(MixedConcurrency > 0 ? MixedConcurrency : 3, 1, 4);
+            TestProgressText = $"Проверка + скорость: 0 / {list2.Count}";
 
-            var domainNodes = list2.Select(n => n.DomainNode).ToList();
-
-            ConcurrentDictionary<string, byte> completedNodes = new ConcurrentDictionary<string, byte>();
-            await _probeExecutor.ProbeNodesBatchAsync(domainNodes, options, (string nodeId, NodeProbeResult probeResult) =>
-
-            {
-
-                if (nodeMap.TryGetValue(nodeId, out var n))
-
+            await Parallel.ForEachAsync(list2,
+                new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = _testCts.Token },
+                async (item, ct) =>
                 {
+                    var (probe, speed) = await _probeExecutor.ProbeThenMeasureAsync(
+                        item.DomainNode, options, speedTestUrl, speedTimeoutSeconds: 12, ct);
+                    probeResults[item.Id] = probe;
 
-                    probeResults[nodeId] = probeResult;
-
-                    if (!IsInfrastructureProbeFailure(probeResult))
-
+                    if (!IsInfrastructureProbeFailure(probe))
                     {
-
                         pingSamples.Add(new NodeHealthSample
-
                         {
-
-                            NodeId = n.Id,
-
+                            NodeId = item.Id,
                             SampledAt = DateTime.UtcNow,
-
-                            LevelReached = probeResult.LevelReached,
-
-                            IsSuccess = probeResult.IsSuccess,
-
-                            FailureType = probeResult.FailureType,
-
-                            ErrorMessage = probeResult.ErrorMessage,
-
-                            EndpointLatencyMs = probeResult.EndpointLatencyMs,
-
-                            HttpLatencyMs = probeResult.HttpLatencyMs,
-
-                            TotalLatencyMs = probeResult.TotalLatencyMs
-
+                            LevelReached = probe.LevelReached,
+                            IsSuccess = probe.IsSuccess,
+                            FailureType = probe.FailureType,
+                            ErrorMessage = probe.ErrorMessage,
+                            EndpointLatencyMs = probe.EndpointLatencyMs,
+                            HttpLatencyMs = probe.HttpLatencyMs,
+                            TotalLatencyMs = probe.TotalLatencyMs
                         });
-
                     }
 
-
-
-                    pingUiUpdates.Add(DispatchToUiAsync(() =>
-
-                    {
-
-                        n.IsTesting = false;
-
-                        if (IsInfrastructureProbeFailure(probeResult))
-
-                        {
-
-                            n.MarkInfrastructureProbeFailure(probeResult);
-
-                            n.SpeedDetails = "Скорость не проверялась: " + n.FailureReason;
-
-                            n.Speed = "—";
-
-                        }
-
-                        else
-
-                        {
-
-                            n.UpdateProbeResult(probeResult);
-
-                            if (!probeResult.IsSuccess)
-
-                            {
-
-                                n.SpeedDetails = (!string.IsNullOrWhiteSpace(probeResult.ErrorMessage))
-
-                                    ? ("RealPing не прошёл: " + probeResult.ErrorMessage)
-
-                                    : "RealPing не прошёл: скорость пропущена.";
-
-                                n.Speed = "Пропущен";
-
-                                n.SpeedVal = -1.0;
-
-                            }
-
-                        }
-
-
-
-                        if (completedNodes.TryAdd(nodeId, 0))
-
-                        {
-
-                            int done = Interlocked.Increment(ref pingCompleted);
-
-                            TestProgressText = $"RealPing: {done} / {total}";
-
-                            if (done == 1 || done % 16 == 0 || done == total)
-
-                            {
-
-                                RecalculateNodeCounts();
-
-                                UpdateServerListSummary();
-
-                            }
-
-                        }
-
-                    }));
-
-                }
-
-            }, _testCts.Token);
-
-            await Task.WhenAll(pingUiUpdates);
-
-            samplesPersisted = true;
-
-            if (!pingSamples.IsEmpty)
-
-            {
-
-                await PersistProbeSamplesAndHealthAsync(pingSamples.ToList(), nodeMap);
-
-            }
-
-
-
-            // ── Phase 2: SpeedTest on surviving working servers ──
-
-            var aliveNodes = list2.Where(n => n.Status == "Работает" && n.LatencyVal > 0 && n.LatencyVal != int.MaxValue).ToList();
-
-            int speedMeasured = 0;
-
-            int speedTotal = aliveNodes.Count;
-
-
-
-            if (aliveNodes.Count > 0)
-
-            {
-
-                StatusMessage = $"RealPing завершён ({aliveNodes.Count} ответили). Запуск замера скорости...";
-
-                TestProgressText = $"Скорость: 0 / {speedTotal}";
-
-
-
-                foreach (var alive in aliveNodes)
-
-                {
-
-                    alive.IsTesting = true;
-
-                    alive.Speed = "Тест...";
-
-                }
-
-
-
-                int speedDone = 0;
-
-                int speedConcurrency = Math.Clamp(MixedConcurrency > 0 ? MixedConcurrency : 3, 1, 4);
-
-                ParallelOptions speedParallelOptions = new ParallelOptions
-
-                {
-
-                    MaxDegreeOfParallelism = speedConcurrency,
-
-                    CancellationToken = _testCts.Token
-
-                };
-
-
-
-                await Parallel.ForEachAsync(aliveNodes, speedParallelOptions, async (ProxyNodeItemViewModel n, CancellationToken innerCt) =>
-
-                {
-
-                    double speedMbps = await MeasureNodeSpeedAsync(n, speedTestUrl, innerCt);
-
                     await DispatchToUiAsync(() =>
-
                     {
-
-                        n.IsTesting = false;
-
-                        if (speedMbps > 0.0)
-
+                        item.IsTesting = false;
+                        if (IsInfrastructureProbeFailure(probe))
                         {
-
-                            n.Speed = FormatMeasuredSpeed(speedMbps);
-
-                            n.SpeedVal = speedMbps;
-
-                            n.Status = "Работает";
-
-                            n.QualityStatus = ProxyNodeItemViewModel.CalculateQualityStatus(n.LatencyVal, speedMbps, DateTime.UtcNow);
-
-                            n.FailureReason = "—";
-
-                            Interlocked.Increment(ref speedMeasured);
-
+                            item.MarkInfrastructureProbeFailure(probe);
+                            item.Speed = "—";
+                            item.SpeedDetails = "Измерение пропущено: " + item.FailureReason;
                         }
-
                         else
-
                         {
-
-                            n.Speed = "0.0 МБ/с";
-
-                            n.SpeedVal = 0.0;
-
-                            n.Status = "Недоступен";
-
-                            n.QualityStatus = "Проблема";
-
-                            n.FailureReason = "Скорость 0 Mbps (нет передачи данных)";
-
-                            probeResults[n.Id] = new NodeProbeResult
-
+                            item.UpdateProbeResult(probe);
+                            if (probe.IsSuccess && speed is { CalculatedMbps: > 0 })
                             {
-
-                                NodeId = n.Id,
-
-                                IsSuccess = false,
-
-                                LevelReached = ProbeLevel.HttpThroughProxy,
-
-                                FailureType = ProbeFailureType.HttpTimeout,
-
-                                ErrorMessage = "Скорость 0 Mbps (нет передачи данных)",
-
-                                ResultStatus = NodeHealthStatus.Dead,
-
-                                EndpointLatencyMs = n.LatencyVal,
-
-                                HttpLatencyMs = n.LatencyVal,
-
-                                TotalLatencyMs = n.LatencyVal
-
-                            };
-
+                                item.Speed = FormatMeasuredSpeed(speed.CalculatedMbps);
+                                item.SpeedVal = speed.CalculatedMbps;
+                                item.SpeedDetails = $"{speed.BytesReadExact} байт за {speed.ElapsedSecondsExact:F1} с; {speed.RawSource}";
+                                item.QualityStatus = ProxyNodeItemViewModel.CalculateQualityStatus(item.LatencyVal, speed.CalculatedMbps, DateTime.UtcNow);
+                                Interlocked.Increment(ref speedMeasured);
+                            }
+                            else if (probe.IsSuccess)
+                            {
+                                item.Speed = "Ошибка теста";
+                                item.SpeedVal = -1.0;
+                                item.SpeedDetails = speed?.RawSource ?? "Не удалось получить пригодные данные speed-test.";
+                            }
+                            else
+                            {
+                                item.Speed = "Пропущен";
+                                item.SpeedVal = -1.0;
+                                item.SpeedDetails = "RealPing не прошёл; скорость не измерялась.";
+                            }
                         }
 
-
-
-                        int sVal = Interlocked.Increment(ref speedDone);
-
-                        TestProgressText = $"Скорость: {sVal} / {speedTotal}";
-
-                        if (sVal == 1 || sVal % 4 == 0 || sVal == speedTotal)
-
+                        var done = Interlocked.Increment(ref completed);
+                        TestProgressText = $"Проверка + скорость: {done} / {list2.Count}";
+                        if (done == 1 || done % 8 == 0 || done == list2.Count)
                         {
-
                             RecalculateNodeCounts();
-
                             UpdateServerListSummary();
-
                         }
-
                     });
 
-
-
-                    await SaveMeasuredSpeedAsync(n.Id, speedMbps);
-
+                    if (probe.IsSuccess && speed is { CalculatedMbps: > 0 })
+                        await SaveMeasuredSpeedAsync(item.Id, speed.CalculatedMbps);
                 });
 
-            }
-
-
+            samplesPersisted = true;
+            if (!pingSamples.IsEmpty)
+                await PersistProbeSamplesAndHealthAsync(pingSamples.ToList(), nodeMap);
 
             (int Quarantined, int Cleared) lifecycle = await ApplyNodeLifecycleAfterBatchAsync(probeResults.Values);
 
@@ -6201,27 +6006,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             }
 
-            else
-
-            {
-
-                nodeHealth.SpeedMbps = 0.0;
-
-                nodeHealth.Status = NodeHealthStatus.Dead;
-
-                nodeHealth.LastFailureAt = DateTime.UtcNow;
-
-                nodeHealth.LastFailureReason = "Скорость 0 Mbps (нет передачи данных)";
-
-                nodeHealth.LastFailureType = ProbeFailureType.HttpTimeout;
-
-                nodeHealth.ConsecutiveFailures++;
-
-                await _healthRepo.SaveNodeHealthAsync(nodeHealth);
-
-                await _quarantineService.RecordFailureAsync(nodeId, ProbeFailureType.HttpTimeout, "Скорость 0 Mbps (нет передачи данных)");
-
-            }
+            // A speed-test failure only describes the measurement endpoint/session.
+            // It must not overwrite independently verified node health or quarantine it.
 
         }
 
